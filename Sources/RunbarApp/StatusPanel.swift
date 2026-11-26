@@ -298,20 +298,43 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     /// Below the icon, aligned to its left edge, kept on screen.
     private func place(_ panel: RunbarPanel) {
-        guard let itemWindow = statusButton?.window else { return }
-        let item = itemWindow.frame
-        let visible = (itemWindow.screen ?? NSScreen.main)?.visibleFrame ?? item
+        guard let anchor = iconAnchor() else { return }
+        let visible = anchor.visible
         var frame = panel.frame
-        frame.origin.x = min(max(item.minX, visible.minX + 8), visible.maxX - frame.width - 8)
-        panel.pinnedTop = item.minY - Self.gap
-        panel.maxHeight = max(200, item.minY - Self.gap - visible.minY - 8)
+        // The height comes from the content on every open: a window cut short by a lower ceiling grows
+        // back, since the content, unchanged, won't report its size again.
+        if let contentSize { frame.size = contentSize }
+        frame.origin.x = min(max(anchor.left, visible.minX + 8), visible.maxX - frame.width - 8)
+        panel.pinnedTop = anchor.top - Self.gap
+        panel.maxHeight = max(200, anchor.top - Self.gap - visible.minY - 8)
         panel.setFrame(frame, display: false)
     }
+
+    /// The icon's bottom and left edge, and the visible area of its screen. Right after login the icon's
+    /// window can stand outside the menu bar (low enough once to leave the panel 200 points tall); then
+    /// the panel hangs under the menu bar of the screen with the pointer, which just clicked the icon.
+    private func iconAnchor() -> (top: CGFloat, left: CGFloat, visible: NSRect)? {
+        guard let itemWindow = statusButton?.window else { return nil }
+        let item = itemWindow.frame
+        if let screen = itemWindow.screen ?? NSScreen.screens.first(where: { $0.frame.intersects(item) }),
+           item.width > 0, item.minY < screen.frame.maxY, item.minY > screen.frame.maxY - 80 {
+            return (item.minY, item.minX, screen.visibleFrame)
+        }
+        let mouse = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main else { return nil }
+        NSLog("Runbar: the menu bar icon reported \(NSStringFromRect(item)), outside the menu bar; placing the panel by the pointer")
+        let top = min(screen.visibleFrame.maxY, screen.frame.maxY - NSStatusBar.system.thickness)
+        return (top, mouse.x - 12, screen.visibleFrame)
+    }
+
+    /// The content's size, as last reported, so each open can size the window from it.
+    private var contentSize: CGSize?
 
     /// The content changed height: the window follows and the top stays put.
     func resize(to size: CGSize) {
         guard let panel, size.width > 0, size.height > 0 else { return }
         let target = CGSize(width: size.width.rounded(.up), height: size.height.rounded(.up))
+        contentSize = target
         guard abs(panel.frame.width - target.width) > 0.5 || abs(panel.frame.height - target.height) > 0.5 else { return }
         panel.setFrame(NSRect(origin: panel.frame.origin, size: target), display: true)
         panel.invalidateShadow()
