@@ -65,7 +65,7 @@ public enum ServiceFinder {
         for project in config.projects {
             guard let root = project.root.map(DiskScanner.standard), ConfigValidator.dirExists(root) else { continue }
             var detected: [Detected] = []
-            walk(root, root: root, depth: 0, into: &detected)
+            walk(root, root: root, depth: 0, skipping: DiskScanner.nestedRoots(of: project, among: config.projects), into: &detected)
             for d in detected {
                 if running.contains(where: { $0.cwd == d.cwd && d.isRun(by: $0.service) }) { continue }
                 let alone = detected.filter { $0.cwd == d.cwd }.count == 1
@@ -126,7 +126,8 @@ public enum ServiceFinder {
         }
     }
 
-    static func walk(_ dir: String, root: String, depth: Int, into found: inout [Detected]) {
+    /// `skipping`: folders of other projects inside this one's root; they're suggested under their own project.
+    static func walk(_ dir: String, root: String, depth: Int, skipping: Set<String> = [], into found: inout [Detected]) {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return }
         let files = Set(names)
         if files.contains("pyvenv.cfg") { return }
@@ -134,7 +135,9 @@ public enum ServiceFinder {
         guard depth < maxDepth else { return }
         for name in names.sorted() where !name.hasPrefix(".") && !name.hasPrefix("_") && !skipNames.contains(name) {
             let path = dir + "/" + name
-            if DiskScanner.isPlainDirectory(path) { walk(path, root: root, depth: depth + 1, into: &found) }
+            if !skipping.contains(path), DiskScanner.isPlainDirectory(path) {
+                walk(path, root: root, depth: depth + 1, skipping: skipping, into: &found)
+            }
         }
     }
 

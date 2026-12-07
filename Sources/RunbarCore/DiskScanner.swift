@@ -101,15 +101,33 @@ public enum DiskScanner {
     static let skipNames: Set<String> = [".git", ".hg", ".svn", "__pycache__", ".Trash"]
     static let leftoverPrefix = ".runbar-deleting-"
 
+    /// The folders a project covers: its root, or each service folder when it has none.
+    public static func roots(of project: ProjectConfig) -> [String] {
+        project.root.map { [standard($0)] } ?? Array(Set(project.services.map { standard($0.cwd) })).sorted()
+    }
+
+    /// The folders of other projects that sit inside this one's. Each folder belongs to the project
+    /// closest to it, so a root above other projects (`~/Documents/repos`) doesn't count them again.
+    public static func nestedRoots(of project: ProjectConfig, among all: [ProjectConfig]) -> Set<String> {
+        let mine = roots(of: project)
+        var out = Set<String>()
+        for other in all where other.id != project.id {
+            for root in roots(of: other) where !mine.contains(root) && mine.contains(where: { root.hasPrefix($0 + "/") }) {
+                out.insert(root)
+            }
+        }
+        return out
+    }
+
     /// Measures every cleanable folder under the project's root (or under each service folder when
-    /// the project has no root). Reads only; never follows symlinks or leaves the volume.
-    public static func scan(project: ProjectConfig, maxDepth: Int = 7) -> ProjectDisk {
-        let roots = project.root.map { [standard($0)] } ?? Array(Set(project.services.map { standard($0.cwd) })).sorted()
+    /// the project has no root), except inside `skipping`. Reads only; never follows symlinks or leaves the volume.
+    public static func scan(project: ProjectConfig, skipping: Set<String> = [], maxDepth: Int = 7) -> ProjectDisk {
+        let roots = Self.roots(of: project)
         let rootForRelative = project.root.map(standard) ?? commonParent(roots)
         var found: [(path: String, name: String, category: DiskCategory)] = []
         var leftovers: [String] = []
         for root in roots {
-            walk(root, depth: 0, maxDepth: maxDepth, found: &found, leftovers: &leftovers)
+            walk(root, depth: 0, maxDepth: maxDepth, skipping: skipping, found: &found, leftovers: &leftovers)
         }
 
         let fm = FileManager.default
@@ -162,14 +180,14 @@ public enum DiskScanner {
                            worktreeCount: worktrees.count, leftovers: leftovers)
     }
 
-    private static func walk(_ dir: String, depth: Int, maxDepth: Int,
+    private static func walk(_ dir: String, depth: Int, maxDepth: Int, skipping: Set<String>,
                              found: inout [(path: String, name: String, category: DiskCategory)], leftovers: inout [String]) {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return }
         let siblings = Set(names)
         for name in names {
             let path = dir + "/" + name
             guard isPlainDirectory(path) else { continue }
-            if skipNames.contains(name) { continue }
+            if skipNames.contains(name) || skipping.contains(path) { continue }
             if name.hasPrefix(leftoverPrefix) {
                 leftovers.append(path)
                 continue
@@ -191,7 +209,7 @@ public enum DiskScanner {
                 found.append((path, name, .tools))
                 continue
             }
-            if depth < maxDepth { walk(path, depth: depth + 1, maxDepth: maxDepth, found: &found, leftovers: &leftovers) }
+            if depth < maxDepth { walk(path, depth: depth + 1, maxDepth: maxDepth, skipping: skipping, found: &found, leftovers: &leftovers) }
         }
     }
 
