@@ -36,9 +36,20 @@ enum DemoShots {
         func alone<V: View>(_ view: V, radius: CGFloat? = nil) -> some View { panel(view, radius: radius).padding(48) }
         var written: [String] = []
         DiskModel.shared.confirming = nil
+        // The Disk tab opens on the scope last picked; the shots choose theirs, and put it back after.
+        let mac = MacDiskModel.shared
+        let scope = mac.scope
+        mac.scope = .projects
         written.append(render(alone(PopoverView().environment(model)), name: "panel-list", dir: dir, dark: true))
         written.append(render(alone(PopoverView(initialSelection: "gandalf-app").environment(model)), name: "panel-detail", dir: dir, dark: true))
+        written.append(render(alone(PopoverView(initialTab: .worktrees).environment(model)), name: "panel-worktrees", dir: dir, dark: true))
         written.append(render(alone(PopoverView(initialTab: .disk).environment(model)), name: "panel-disk", dir: dir, dark: true))
+        // This Mac at full height, every depth on it: the page crops it.
+        mac.scope = .mac
+        SnapshotFlags.unbounded = true
+        written.append(render(alone(PopoverView(initialTab: .disk).environment(model)), name: "panel-mac", dir: dir, dark: true))
+        SnapshotFlags.unbounded = false
+        mac.scope = .projects
         written.append(render(alone(PopoverView(initialSelection: "elrond-app").environment(model)), name: "panel-conflict", dir: dir, dark: true))
         written.append(render(alone(PopoverView(initialSelection: "saruman-db").environment(model)), name: "panel-outside", dir: dir, dark: true))
         DiskModel.shared.confirming = Self.path("fellowship/gandalf-app/node_modules")
@@ -55,6 +66,7 @@ enum DemoShots {
         written.append(render(alone(PopoverView().environment(model)), name: "panel-coffee", dir: dir, dark: true))
         KeepAwake.shared.showForDemo(since: nil)
         written += clipFrames(model, into: dir, alone: { AnyView(alone($0)) })
+        mac.scope = scope
         print(written.joined(separator: "\n"))
         exit(0)
     }
@@ -433,6 +445,87 @@ enum DemoShots {
             ],
             free: gb(38), capacity: gb(460), scannedAt: Date().addingTimeInterval(-120)
         )
+
+        func worktree(_ repo: String, _ label: String, group: String, detail: String, _ bytes: UInt64,
+                      warning: String? = nil, keeps: String? = nil) -> MacFinding {
+            let folder = path("fellowship/\(repo)/.claude/worktrees/\(label)")
+            var f = MacFinding(id: "worktree:" + folder, section: .worktrees, after: .comesBack, group: group, name: "\(repo) › \(label)",
+                               detail: detail, bytes: bytes, steps: [.removeWorktree(path: folder, repo: path("fellowship/\(repo)"))],
+                               picked: group == "Leftovers")
+            f.addable = group != "In use" && group != "Has your work"
+            f.warning = warning
+            f.keeps = keeps
+            return f
+        }
+        WorktreesModel.shared.loadDemo([
+            worktree("gandalf-app", "fix-mithril-cache", group: "Leftovers", detail: "Claude Code · claude/fix-mithril-cache, in main · used 12 days ago",
+                     gb(1.2), keeps: ".env.local, in the recovery folder"),
+            worktree("aragorn-api", "retry-login", group: "Leftovers", detail: "Cursor · cursor/retry-login, 2 commits not in main · used 9 days ago", mb(410)),
+            worktree("gimli-admin", "billing-export", group: "Still in a session", detail: "Codex · codex/billing-export, in main · its Codex chat isn't archived · used 2 days ago", mb(640)),
+            worktree("gandalf-app", "checkout-redesign", group: "In use", detail: "Claude Code · claude/checkout-redesign · used now", gb(1.1),
+                     warning: "Claude Code session gandalf-12 is working in it"),
+            worktree("gandalf-app", "onboarding", group: "Has your work", detail: "Claude Code · claude/onboarding, in main · used 22 days ago", mb(380),
+                     warning: "4 files changed and 1 new, not committed"),
+        ], agents: [.claudeCode, .codex, .cursor])
+
+        MacDiskModel.shared.loadDemo(macDemo(), space: VolumeSpace(capacity: gb(460), free: gb(38), available: gb(34.6)),
+                                     scannedAt: Date().addingTimeInterval(-120))
+    }
+
+    /// This Mac, made up: what a developer's Mac holds besides its projects, at every depth. Each step points under
+    /// ~/Developer/.demo-mac, which doesn't exist, so no finding here names a real folder.
+    private static func macDemo() -> [MacFinding] {
+        let gb: (Double) -> UInt64 = { UInt64($0 * 1_073_741_824) }
+        let mb: (Double) -> UInt64 = { UInt64($0 * 1_048_576) }
+        let daysAgo: (Double) -> Date = { demoNow.addingTimeInterval(-$0 * 86400) }
+        func finding(_ section: MacSection, _ after: Afterwards, _ group: String?, _ name: String, _ detail: String,
+                     _ bytes: UInt64) -> MacFinding {
+            let place = path(".demo-mac/\(section.rawValue)/\(name)")
+            return MacFinding(id: "demo:\(section.rawValue):\(name)", section: section, after: after, group: group, name: name,
+                              detail: detail, bytes: bytes, steps: [after == .yourCall ? .trash(place) : .delete(place)], picked: true)
+        }
+        var playwright = finding(.devCaches, .rebuilds, "Dev tools", "Playwright", "~/Library/Caches/ms-playwright · 3 browsers", gb(1.8))
+        playwright.then = "npx playwright install"
+        var chrome = finding(.appCaches, .rebuilds, "Apps", "Google Chrome", "Caches/Google/Chrome, GPUCache", gb(2.4))
+        chrome.apps = [AppRef(name: "Google Chrome", bundleID: "com.google.Chrome")]
+        var code = finding(.appCaches, .rebuilds, "Apps", "Visual Studio Code", "Application Support/Code · Cache, CachedData", gb(1.2))
+        code.apps = [AppRef(name: "Visual Studio Code", bundleID: "com.microsoft.VSCode")]
+        code.keeps = "WebStorage: your extensions' data"
+        var llama = finding(.models, .comesBack, "Ollama", "llama3.1:8b", "Ollama · last read 41 days ago", gb(4.9))
+        llama.lastUsed = daysAgo(41)
+        var whisper = finding(.models, .comesBack, "Hugging Face cache", "openai/whisper-large-v3", "Hugging Face · last read 3 months ago", gb(3.1))
+        whisper.lastUsed = daysAgo(95)
+        var iso = finding(.largeFiles, .yourCall, nil, "ubuntu-24.04-arm64.iso", "~/Downloads · not opened in a year", gb(5.8))
+        iso.lastUsed = daysAgo(410)
+        var movie = finding(.largeFiles, .yourCall, nil, "launch-demo.mov", "~/Movies · opened 3 weeks ago", gb(2.2))
+        movie.lastUsed = daysAgo(21)
+        var trash = finding(.trash, .yourCall, "Your library", "Empty the Trash", "38 items · for good, there is no putting back", gb(1.3))
+        trash.steps = [.emptyTrash]
+        trash.warning = "Emptying the Trash can't be undone."
+        var installer = finding(.system, .password, "System", "Install macOS Sonoma", "/Applications · an installer left behind", gb(12.9))
+        installer.steps = [.admin("rm -rf \(path(".demo-mac/system/installer"))", says: "Deletes the old macOS installer")]
+        var systemCaches = finding(.system, .password, "System", "System caches", "/Library/Caches", gb(1.6))
+        systemCaches.steps = [.admin("rm -rf \(path(".demo-mac/system/caches"))", says: "Deletes the system caches")]
+        return [
+            finding(.devCaches, .rebuilds, "Dev tools", "pnpm store", "~/Library/pnpm/store/v10 · what no project links to", gb(5.2)),
+            finding(.devCaches, .rebuilds, "Dev tools", "uv", "~/.cache/uv", gb(4.6)),
+            finding(.devCaches, .rebuilds, "Dev tools", "npm", "~/.npm/_cacache", gb(3.9)),
+            finding(.devCaches, .rebuilds, "Dev tools", "Homebrew", "~/Library/Caches/Homebrew · and old versions", gb(2.3)),
+            playwright,
+            finding(.devCaches, .rebuilds, "Dev tools", "Go", "~/Library/Caches/go-build", gb(1.1)),
+            finding(.devCaches, .rebuilds, "Dev tools", "Old Claude Code versions", "2 old versions · keeps the one you run", mb(730)),
+            chrome, code,
+            finding(.appCaches, .rebuilds, "Apps", "Spotify", "Caches/com.spotify.client", gb(1.4)),
+            finding(.appCaches, .rebuilds, "Apps", "Slack", "Application Support/Slack · Cache, Service Worker", mb(860)),
+            finding(.logs, .rebuilds, "Logs", "Logs and crash reports", "older than 30 days · 1,284 files", mb(640)),
+            finding(.vms, .comesBack, "Docker", "Docker images and build cache", "images no container uses, and the build cache", gb(12.4)),
+            finding(.xcode, .comesBack, "Simulators", "iOS 17.5 runtime", "no Xcode you have uses it", gb(7.1)),
+            finding(.xcode, .rebuilds, "Rebuilds itself", "DerivedData", "~/Library/Developer/Xcode/DerivedData", gb(3.2)),
+            llama, whisper, iso, movie,
+            finding(.leftovers, .yourCall, "Removed apps", "Zoom", "~/Library/Application Support/zoom.us", mb(420)),
+            finding(.leftovers, .yourCall, "Removed apps", "Notion", "~/Library/Application Support/Notion", mb(380)),
+            trash, installer, systemCaches,
+        ]
     }
 }
 #endif
