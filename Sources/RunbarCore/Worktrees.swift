@@ -464,7 +464,7 @@ public enum WorktreeScanner {
         let uid = getuid()
         let me = getpid()
         var out: [LiveProcess] = []
-        for pid in ProcScanner.allPIDs() where pid != me {
+        for pid in ProcScanner.userPIDs() where pid != me {
             guard let sample = ProcScanner.sample(pid: pid), sample.uid == uid, sample.name != "git",
                   let cwd = ProcScanner.cwd(pid: pid), cwd != "/" else { continue }
             out.append(LiveProcess(pid: pid, name: sample.name, cwd: cwd))

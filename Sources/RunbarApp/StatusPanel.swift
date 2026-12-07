@@ -134,7 +134,7 @@ final class StatusBarController: NSObject {
     /// The agent window opens through SwiftUI's `openWindow`, which the panel's view holds. Before the
     /// panel has ever opened that view doesn't exist yet, so it opens first.
     @objc private func setUpWithAgent() {
-        if let open = PanelEvents.shared.openAgent { return open() }
+        if let open = PanelEvents.shared.openAgent { return panel.withContent(open) }
         panel.open()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { PanelEvents.shared.openAgent?() }
     }
@@ -146,12 +146,24 @@ final class StatusBarController: NSObject {
         }
     }
 
+    /// What the icon shows. The model changes on every scan (memory, CPU, the time), and this rarely does.
+    private struct IconState: Equatable {
+        var badge: MenuBarIcon.Badge
+        var count: Int
+        var awake: Bool
+    }
+    private var shown: IconState?
+
+    /// The button is touched only when what it shows changes: the menu bar is drawn by another process,
+    /// and each change to the button is a new picture of it sent there.
     private func render() {
         let model = AppModel.shared
         let badge: MenuBarIcon.Badge = model.alertCount > 0 ? .alert : (model.isBusy ? .busy : .none)
         let count = model.runningCount
         let awake = KeepAwake.shared.isOn
-        guard let button = item?.button else { return }
+        let state = IconState(badge: badge, count: count, awake: awake)
+        guard let button = item?.button, state != shown else { return }
+        shown = state
         button.image = MenuBarIcon.image(badge, awake: awake)
         button.font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular)
         button.title = count > 0 ? "\(count)" : ""
@@ -182,6 +194,10 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     weak var statusButton: NSStatusBarButton?
     private(set) var panel: RunbarPanel?
+    /// The panel's SwiftUI view. While the panel is hidden the view leaves the window: a hidden window
+    /// still lays out and draws a view that changes, and this one changes on every scan (memory, CPU,
+    /// times, a spinner's every frame). Kept here, it keeps its state (tab, open cards) for the next open.
+    private var content: NSView?
     private var outsideClick: Any?
 
     var isOpen: Bool { panel?.isVisible == true }
@@ -211,6 +227,8 @@ final class PanelController: NSObject, NSWindowDelegate {
         closedByIconClick = nil
         let panel = self.panel ?? makePanel()
         self.panel = panel
+        attachContent()
+        AppModel.shared.panelDidOpen()
         PanelEvents.shared.opened?()
         DiskModel.shared.refreshFreeSpace()
         place(panel)
@@ -259,6 +277,8 @@ final class PanelController: NSObject, NSWindowDelegate {
         statusButton?.highlight(false)
         guard let panel, panel.isVisible else { return }
         panel.orderOut(nil)
+        detachContent()
+        AppModel.shared.panelDidClose()
         let previous = previousApp
         previousApp = nil
         // An open agent window keeps focus in Runbar.
@@ -304,7 +324,35 @@ final class PanelController: NSObject, NSWindowDelegate {
         // We apply the size ourselves (with the top pinned); the hosting view doesn't resize the window.
         host.sizingOptions = []
         panel.contentView = host
+        content = host
         return panel
+    }
+
+    /// Puts the view back in the panel and lets it catch up with the model now, so the size `place` reads
+    /// is the content's as it is, not as it was when the panel closed.
+    private func attachContent() {
+        guard let panel, let content, panel.contentView !== content else { return }
+        panel.contentView = content
+        content.layoutSubtreeIfNeeded()
+    }
+
+    private func detachContent() {
+        guard let panel, let content, panel.contentView === content else { return }
+        panel.contentView = NSView()
+    }
+
+    /// Runs something the view holds (SwiftUI's `openWindow`) with the view in its window, as it was when
+    /// the view handed it over; with the panel closed, the view leaves again a moment later.
+    func withContent(_ action: () -> Void) {
+        attachContent()
+        action()
+        guard !isOpen else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.isOpen else { return }
+                self.detachContent()
+            }
+        }
     }
 
     /// Below the icon, aligned to its left edge, kept on screen.

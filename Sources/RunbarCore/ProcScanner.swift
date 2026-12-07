@@ -36,15 +36,18 @@ public enum ProcScanner {
         return (UInt64(info.numer), UInt64(max(info.denom, 1)))
     }()
 
-    public static func allPIDs() -> [Int32] {
-        let estimate = proc_listallpids(nil, 0)
+    /// The current user's processes: the only ones `sample(pid:)` can read without root.
+    public static func userPIDs() -> [Int32] {
+        let uid = getuid()
+        let estimate = proc_listpids(UInt32(PROC_UID_ONLY), uid, nil, 0)
         guard estimate > 0 else { return [] }
-        var pids = [Int32](repeating: 0, count: Int(estimate) + 128)
-        let count = pids.withUnsafeMutableBufferPointer { buf in
-            proc_listallpids(buf.baseAddress, Int32(buf.count * MemoryLayout<Int32>.size))
+        let stride = MemoryLayout<Int32>.stride
+        var pids = [Int32](repeating: 0, count: Int(estimate) / stride + 128)
+        let bytes = pids.withUnsafeMutableBytes { raw in
+            proc_listpids(UInt32(PROC_UID_ONLY), uid, raw.baseAddress, Int32(raw.count))
         }
-        guard count > 0 else { return [] }
-        return pids.prefix(Int(count)).filter { $0 > 0 }
+        guard bytes > 0 else { return [] }
+        return pids.prefix(Int(bytes) / stride).filter { $0 > 0 }
     }
 
     private static func cString<T>(_ tuple: T) -> String {
@@ -165,7 +168,7 @@ public struct ProcSnapshot: Sendable {
         var paths: [Int32: String] = [:]
         var cwds: [Int32: String] = [:]
         var peers: [Int32: [Int]] = [:]
-        for pid in ProcScanner.allPIDs() {
+        for pid in ProcScanner.userPIDs() {
             guard let s = ProcScanner.sample(pid: pid) else { continue }
             procs[pid] = s
             children[s.ppid, default: []].append(pid)

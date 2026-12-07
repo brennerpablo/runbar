@@ -86,7 +86,13 @@ final class AppModel {
     @ObservationIgnored private var control: ControlServer?
     @ObservationIgnored private var dirSource: DispatchSourceFileSystemObject?
     @ObservationIgnored private var fileSource: DispatchSourceFileSystemObject?
-    @ObservationIgnored private var tickCount = 0
+    /// When the last tick did its work, and when each slower check last ran.
+    @ObservationIgnored private var lastTickAt = Date.distantPast
+    @ObservationIgnored private var lastHealthAt = Date()
+    @ObservationIgnored private var lastFindAt = Date()
+    @ObservationIgnored private var lastHostRetryAt = Date()
+    /// The panel is on screen: it shows memory, CPU and times, so the scan keeps the 2-second pace.
+    @ObservationIgnored private(set) var panelOpen = false
     @ObservationIgnored private var scanning = false
     @ObservationIgnored private var lastHistoryAt = Date.distantPast
     @ObservationIgnored private var lastConfigData: Data?
@@ -140,10 +146,12 @@ final class AppModel {
         startControlServer()
         watchConfigDir()
         launchAtLogin = SMAppService.mainApp.status == .enabled
-        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: Self.tickInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
-        tick()
+        // Lets the system fire it together with other wakeups.
+        timer?.tolerance = 0.3
+        tick(force: true)
         for svc in config.services where svc.autostart {
             if let rt = runtimes[svc.id], !rt.isAlive { rt.start() }
         }
@@ -573,23 +581,55 @@ final class AppModel {
     func refresh() {
         reloadConfig(force: true)
         findServices(maxAge: 0)
-        tick()
+        tick(force: true)
     }
 
     // MARK: - Monitoring
 
-    private func tick() {
-        now = Date()
-        tickCount += 1
+    private static let tickInterval: TimeInterval = 2
+    /// With the panel closed and nothing starting or stopping, the menu bar only shows a count and alerts:
+    /// a scan every 6 seconds is enough for those.
+    private static let idleInterval: TimeInterval = 6
+
+    func panelDidOpen() {
+        panelOpen = true
+        // What the panel shows may be an idle interval old.
+        if Date().timeIntervalSince(lastTickAt) > 1 { tick(force: true) }
+    }
+
+    func panelDidClose() {
+        panelOpen = false
+    }
+
+    /// Nothing on screen or in flux needs the 2-second pace.
+    private var canIdle: Bool {
+        !panelOpen && !isBusy && !runtimes.values.contains(where: \.isStoppingExternal)
+    }
+
+    private func tick(force: Bool = false) {
+        let date = Date()
+        // Half a tick of slack: the timer keeps its own grid, so a tick that ran late doesn't push the
+        // next one a whole tick further.
+        if !force, canIdle, date.timeIntervalSince(lastTickAt) < Self.idleInterval - Self.tickInterval / 2 { return }
+        lastTickAt = date
+        now = date
         pruneMutedAlerts()
         if LogTailer.modificationDate(Paths.configFile) != lastConfigStamp { reloadConfig() }
         runtimes.values.forEach { $0.pollLog() }
-        if tickCount % 3 == 0 {
+        // These keep their own pace, whatever the scan's.
+        if date.timeIntervalSince(lastHealthAt) >= 5.5 {
+            lastHealthAt = date
             runHealthChecks()
             checkSignIns()
         }
-        if tickCount % 30 == 0 { findServices() }
-        if tickCount % 5 == 0, case .failed = hostsState { syncHostProxy(retry: true) }
+        if date.timeIntervalSince(lastFindAt) >= 59.5 {
+            lastFindAt = date
+            findServices()
+        }
+        if case .failed = hostsState, date.timeIntervalSince(lastHostRetryAt) >= 9.5 {
+            lastHostRetryAt = date
+            syncHostProxy(retry: true)
+        }
         guard !scanning else { return }
         scanning = true
         scanQueue.async {
