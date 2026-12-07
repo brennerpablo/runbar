@@ -232,17 +232,19 @@ public enum DiskScanner {
     }
 
     /// The command that reinstalls `node_modules` or a virtualenv in `folder`, from its lockfile.
-    /// `serviceCommand` breaks ties when a folder has more than one lockfile.
-    public static func installCommand(dependency name: String, folder: String, serviceCommand: String?) -> (command: String, source: String)? {
+    /// `serviceCommand` breaks ties when a folder has more than one lockfile. `exact` installs what the
+    /// lockfile says and nothing else (`npm ci`); without it, the install a developer types (`npm install`),
+    /// which also brings in what package.json added since the lockfile was written.
+    public static func installCommand(dependency name: String, folder: String, serviceCommand: String?, exact: Bool = true) -> (command: String, source: String)? {
         let fm = FileManager.default
         func has(_ file: String) -> Bool { fm.fileExists(atPath: folder + "/" + file) }
         if name == "node_modules" {
             let options: [(tool: String, lock: String, command: String)] = [
-                ("pnpm", "pnpm-lock.yaml", "pnpm install --frozen-lockfile"),
-                ("yarn", "yarn.lock", "yarn install --frozen-lockfile"),
-                ("bun", "bun.lock", "bun install --frozen-lockfile"),
-                ("bun", "bun.lockb", "bun install --frozen-lockfile"),
-                ("npm", "package-lock.json", "npm ci"),
+                ("pnpm", "pnpm-lock.yaml", exact ? "pnpm install --frozen-lockfile" : "pnpm install"),
+                ("yarn", "yarn.lock", exact ? "yarn install --frozen-lockfile" : "yarn install"),
+                ("bun", "bun.lock", exact ? "bun install --frozen-lockfile" : "bun install"),
+                ("bun", "bun.lockb", exact ? "bun install --frozen-lockfile" : "bun install"),
+                ("npm", "package-lock.json", exact ? "npm ci" : "npm install"),
             ].filter { has($0.lock) }
             var tool = serviceCommand?.split(separator: " ").first.map(String.init) ?? ""
             if tool == "npx" { tool = "npm" }

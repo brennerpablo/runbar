@@ -373,7 +373,12 @@ enum DemoShots {
                 "Traceback (most recent call last):",
                 "  File \"/Users/you/Developer/mordor/api/main.py\", line 3, in <module>",
                 "ModuleNotFoundError: No module named 'httpx'",
-            ]
+            ],
+            diagnosis: CrashDiagnosis(
+                kind: .pythonModule, reason: "httpx isn't installed", detail: "httpx isn't installed in .venv.",
+                advice: "Installing requirements.txt in it usually brings it in.",
+                fix: Repair(command: ".venv/bin/pip install -r requirements.txt", cwd: path("mordor/api"),
+                            label: "Install and start", short: "Install", doing: "Installing"))
         )
         rt["saruman-db"]?.loadDemo(
             phase: .stopped, at: now,

@@ -51,6 +51,12 @@ between them.
   and the live output.
 - Services outlive Runbar: quitting or updating the app leaves them running, and it picks them up again
   when it opens. Optional restart on crash, health checks, and starting with Runbar (`autostart`).
+- A crash says why, read from what the service printed and its folder, with the fix one click away:
+  `node_modules` or a `.venv` that's gone or out of date (**Install**, **Set up**: `npm install`, `uv sync`, a
+  new venv from `requirements.txt`), a venv whose Python a Homebrew upgrade took (**Rebuild**), a Prisma
+  client never generated, Docker not running. The fix runs in the service's folder with its output in the
+  log, and the service starts when it's done. Otherwise it says what to change: a program the login shell's
+  PATH doesn't have, a script `package.json` lacks, a port that was taken.
 - Each service shows what it runs (Next.js, Node, Python, Postgres, Docker…), from its `type`, a proxy's
   database or the framework in `package.json`. Brand marks from [Simple Icons](https://simpleicons.org) (CC0).
 - Each project keeps its own card, with how many of its services run and one button for all of them.
@@ -242,7 +248,8 @@ legolas-worker          running         —       96 MB     0.2%    08:13
 gimli-admin             stopped         :3001   —         —
 elrond-app              running         :3102   356 MB    1.8%    10:03  ⚠ on :3102 · expected :3100
 arwen-docs              starting        :3101   64 MB     12.0%   10:40
-sauron-api              crashed         :8100   —         —         ⚠ Crashed — exit code 1 · ModuleNotFoundError: No module named 'httpx'
+sauron-api              crashed         :8100   —         —         ⚠ Crashed — httpx isn't installed
+                        fix: cd ~/Developer/mordor/api && .venv/bin/pip install -r requirements.txt
 saruman-db              outside Runbar  :5433   220 MB    0.4%    Nov 11 18:02
 frodo-site              stopped         :4321   —         —
 ```
@@ -259,6 +266,7 @@ frodo-site              stopped         :4321   —         —
 | `runbar start <id> [--wait]` | Starts a service (`--wait` waits for the port to open) |
 | `runbar stop <id>` | Stops the service and its child processes |
 | `runbar restart <id> [--wait]` | Restarts a service |
+| `runbar fix <id> [--wait]` | After a crash, runs what fixes it (`npm install`, a new `.venv`…) and starts the service |
 | `runbar open <id> [--wait]` / `runbar close <id>` | Opens or closes a proxy (same as start and stop) |
 | `runbar logs <id> [-n 100] [-f]` | Shows the service's output (`-f` follows it) |
 | `runbar reload` | Makes the app reread config.json now |

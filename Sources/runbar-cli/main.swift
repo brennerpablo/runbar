@@ -13,6 +13,7 @@ usage:
   runbar start <id> [--wait]           start a service (--wait waits for the port to open)
   runbar stop <id>                     stop the service and its child processes
   runbar restart <id> [--wait]         restart a service
+  runbar fix <id> [--wait]             after a crash, run what fixes it (npm install, a new .venv…), then start
   runbar open <id> [--wait]            open a proxy (same as start)
   runbar close <id>                    close a proxy (same as stop)
   runbar logs <id> [-n 100] [-f]       show the service's output (-f follows it)
@@ -37,6 +38,11 @@ func printJSON<T: Encodable>(_ value: T) {
 
 func pad(_ s: String, _ width: Int) -> String {
     s.count >= width ? s + " " : s + String(repeating: " ", count: width - s.count)
+}
+
+/// `cd ~/repos/acme/acme-web && npm install`: a crash's fix, ready to paste.
+func fixLine(_ command: String, in folder: String) -> String {
+    "cd \(Paths.abbreviate(folder)) && \(command)"
 }
 
 /// Connects to the app; if it is closed, opens it and waits for the socket.
@@ -177,18 +183,22 @@ case "status":
         let address = addressWidth.map { pad(s.host ?? "—", $0) } ?? ""
         var line = pad(s.id, 24) + pad(status, 16) + pad(port, 8) + address + pad(mem, 10) + pad(cpu, 8) + since
         if let waiting = s.waitingFor, !waiting.isEmpty { line += "  waiting for \(waiting.joined(separator: ", "))" }
+        if let fixing = s.fixing { line += "  running \(fixing) first" }
         if let closes = s.closesAt { line += "  closes \(Format.clock(closes)) if idle" }
         if let alert = s.alert { line += "  ⚠ \(alert)" }
         print(line)
+        if s.status == "crashed", let fix = s.fix { print(pad("", 24) + "fix: \(fixLine(fix, in: s.fixIn ?? s.cwd))") }
     }
 
-case "start", "stop", "restart":
+case "start", "stop", "restart", "fix":
     guard let id = positional.first else { fail("usage: runbar \(typed) <id>") }
     ensureApp()
     let response = request(command, id)
     guard response.ok else { fail("error: \(response.error ?? "failed")") }
+    if command == "fix", flags.contains("--wait") { print(response.message ?? "ok") }
     if command != "stop", flags.contains("--wait") {
-        let deadline = Date().addingTimeInterval(120)
+        // An install can take a while before the server even starts.
+        let deadline = Date().addingTimeInterval(command == "fix" ? 900 : 120)
         var last = ""
         var announced = Set<String>()
         while Date() < deadline {
@@ -225,10 +235,12 @@ case "start", "stop", "restart":
             if s.status == "crashed" {
                 print("\(id) crashed" + (s.exitCode.map { " (exit code \($0))" } ?? ""))
                 for line in LogTailer.lastLines(of: Paths.logFile(for: id), count: 15) { print("  \(line)") }
+                if let hint = s.hint { print("\n\(hint)") }
+                if let fix = s.fix { print("fix: \(fixLine(fix, in: s.fixIn ?? s.cwd))") }
                 exit(1)
             }
         }
-        fail("\(id) wasn't ready after 2 minutes (status: \(last)).")
+        fail("\(id) wasn't ready after \(command == "fix" ? "15" : "2") minutes (status: \(last)).")
     }
     print(response.message ?? "ok")
 

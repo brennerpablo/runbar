@@ -89,6 +89,11 @@ final class ServiceRuntime: Identifiable {
     private(set) var externalStopAt: Date?
     /// While waiting: the services from `needs` that aren't open yet.
     private(set) var waitingFor: [String] = []
+    /// Why the last run crashed and what fixes it, read from its output when it ended (nil until the next crash
+    /// once it starts again).
+    private(set) var diagnosis: CrashDiagnosis?
+    /// The fix running now, before it starts (phase `.waiting`).
+    private(set) var repairing: Repair?
 
     // Proxies, kept up to date by the model on every scan.
     /// Who is connected now.
@@ -120,6 +125,11 @@ final class ServiceRuntime: Identifiable {
     @ObservationIgnored weak var model: AppModel?
     @ObservationIgnored private var externalCPU: (root: Int32, nanos: UInt64, at: Date)?
     @ObservationIgnored private var waitTask: Task<Void, Never>?
+    @ObservationIgnored private var repairPID: Int32?
+    /// Watches each fix's process until it's reaped, a stopped one's too.
+    @ObservationIgnored private var repairWatchers: [Int32: DispatchSourceProcess] = [:]
+    /// A fix that ran fine, until the service runs: crashing the same way after it, it isn't offered again.
+    @ObservationIgnored private var repairedWith: String?
 
     init(config: ServiceConfig, model: AppModel) {
         self.id = config.id
@@ -249,6 +259,7 @@ final class ServiceRuntime: Identifiable {
             fallbackFrom = fallback
             userStopped = false
             gaveUpRestarting = false
+            diagnosis = nil
             closedIdleAt = nil
             idleSince = nil
             clients = []
@@ -284,6 +295,11 @@ final class ServiceRuntime: Identifiable {
             waitTask?.cancel()
             waitTask = nil
             waitingFor = []
+            if let repairPID {
+                writeMeta("fix stopped: \(repairing?.command ?? "")")
+                Spawner.signalGroup(repairPID, SIGTERM)
+            }
+            repairing = nil
             phase = .stopped
             return
         }
@@ -338,6 +354,7 @@ final class ServiceRuntime: Identifiable {
 
     /// Terminates immediately (Runbar quitting).
     func terminateNow() {
+        if let repairPID { Spawner.signalGroup(repairPID, SIGTERM) }
         guard let pid else { return }
         userStopped = true
         Spawner.signalGroup(pid, SIGTERM)
@@ -420,9 +437,11 @@ final class ServiceRuntime: Identifiable {
         if requested || code == 0 {
             phase = .stopped
         } else {
+            diagnosis = diagnose(exitCode: code)
             phase = .crashed(code)
             model?.serviceCrashed(self)
-            scheduleAutoRestart()
+            // Missing dependencies don't come back by trying again; a port in use might be free by then.
+            if diagnosis == nil || diagnosis?.kind == .port { scheduleAutoRestart() }
         }
         model?.persistState()
         if orphaned { model?.dropOrphan(id) }
@@ -445,6 +464,85 @@ final class ServiceRuntime: Identifiable {
         }
         restartWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// What the last run printed (since Runbar's line that started it) and its folder say about the crash.
+    /// A fix that already ran and didn't help isn't offered again.
+    private func diagnose(exitCode: Int32?) -> CrashDiagnosis? {
+        let start = logs.lastIndex { $0.kind == .meta }.map { $0 + 1 } ?? 0
+        let output = logs[start...].map(\.text)
+        let root = model?.config.projects.first { $0.id == config.projectID }?.root
+        guard var found = CrashDoctor.diagnose(output, exitCode: exitCode, service: config, root: root,
+                                               shell: model?.config.settings.shell ?? "/bin/zsh") else { return nil }
+        if found.fix?.command == repairedWith { found.fixDidNotHelp() }
+        return found
+    }
+
+    /// Runs a fix (an install, a new venv) in its folder with its output in this service's log, and starts the
+    /// service when it ends well. Until then the service is waiting; stopping it stops the fix.
+    func repair(_ fix: Repair) {
+        guard !isAlive, phase != .waiting else { return }
+        restartWork?.cancel()
+        restartWork = nil
+        let fm = FileManager.default
+        try? fm.createDirectory(at: Paths.logsDir, withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: logURL.path) { fm.createFile(atPath: logURL.path, contents: nil) }
+        if tailer == nil {
+            let t = LogTailer(url: logURL, startOffset: LogTailer.fileSize(logURL)) { [weak self] lines in
+                MainActor.assumeIsolated { self?.append(lines, markActivity: true) }
+            }
+            tailer = t
+            t.start()
+        }
+        if let handle = try? FileHandle(forWritingTo: logURL) {
+            _ = try? handle.seekToEnd()
+            handle.write(Data("\n── Runbar · \(Format.stamp(Date())) · fix: \(fix.command) · in \(Paths.abbreviate(fix.cwd))\n".utf8))
+            try? handle.close()
+        }
+        // No prompts, and devDependencies too: NODE_ENV=production would leave out the dev server itself.
+        var env = environment(port: config.port)
+        env["CI"] = "1"
+        env["NODE_ENV"] = nil
+        let shell = model?.config.settings.shell ?? "/bin/zsh"
+        let helper: Int32
+        do {
+            helper = try Spawner.spawn(shell: shell, command: fix.command, cwd: fix.cwd, environment: env, logPath: logURL.path)
+        } catch {
+            phase = .failed("couldn't run \(fix.command): \(error)")
+            return
+        }
+        repairPID = helper
+        repairing = fix
+        waitingFor = []
+        phase = .waiting
+        let src = DispatchSource.makeProcessSource(identifier: helper, eventMask: .exit, queue: .main)
+        src.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.reapRepair(helper, fix) }
+        }
+        repairWatchers[helper] = src
+        src.resume()
+        // It may have ended before the watcher was set up.
+        reapRepair(helper, fix)
+    }
+
+    private func reapRepair(_ helper: Int32, _ fix: Repair) {
+        var status: Int32 = 0
+        guard waitpid(helper, &status, WNOHANG) == helper else { return }
+        repairWatchers.removeValue(forKey: helper)?.cancel()
+        guard repairPID == helper else { return }
+        repairPID = nil
+        tailer?.poll()
+        // Stopped meanwhile: it stays stopped.
+        guard repairing == fix, phase == .waiting else { return }
+        repairing = nil
+        let code = Spawner.exitCode(fromWaitStatus: status)
+        if code == 0 {
+            repairedWith = fix.command
+            phase = .stopped
+            start()
+        } else {
+            phase = .failed("\(fix.command) failed · exit code \(code)")
+        }
     }
 
     private func runStopCommand(_ command: String) {
@@ -628,11 +726,17 @@ final class ServiceRuntime: Identifiable {
         guard phase == .starting, let startedAt else { return }
         let age = Date().timeIntervalSince(startedAt)
         if config.port == nil {
-            if age > 1.5 { phase = .running }
+            if age > 1.5 {
+                phase = .running
+                repairedWith = nil
+            }
             return
         }
         let listeningOK = !listening.isEmpty || (config.type == .docker && portOpenAnywhere && age > 3)
-        if listeningOK && (config.health == nil || healthy == true) { phase = .running }
+        if listeningOK && (config.health == nil || healthy == true) {
+            phase = .running
+            repairedWith = nil
+        }
     }
 }
 
@@ -642,8 +746,9 @@ extension ServiceRuntime {
     func loadDemo(phase: Phase, pid: Int32? = nil, startedAt: Date? = nil, lastLogAt: Date? = nil, exitedAt: Date? = nil,
                   exitCode: Int32? = nil, memoryMB: Double = 0, cpu: Double = 0, processCount: Int = 0, listening: [Int] = [],
                   memHistoryMB: [Double] = [], cpuSeries: [Double] = [], at now: Date, logs: [String] = [], external: ExternalRun? = nil,
-                  waitingFor: [String] = []) {
+                  waitingFor: [String] = [], diagnosis: CrashDiagnosis? = nil) {
         self.phase = phase
+        self.diagnosis = diagnosis
         self.waitingFor = waitingFor
         self.pid = pid
         self.startedAt = startedAt

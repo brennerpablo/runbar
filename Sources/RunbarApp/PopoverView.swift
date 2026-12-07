@@ -1121,6 +1121,7 @@ private struct NeedsYouRow: View {
             case .signIn: label = "Sign in"
             case .takeOverExternal: label = "Take over"
             case .openNeeds: label = "Open needs"
+            case .repair(let fix): label = fix.short
             }
             return (label, full, { model.perform(fix, for: runtime) })
         }

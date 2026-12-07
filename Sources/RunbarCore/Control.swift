@@ -45,11 +45,19 @@ public struct ServiceStatus: Codable, Sendable {
     public var connections: Int?
     public var clients: [String]?
     public var closesAt: Date?
+    /// After a crash: why, read from its output and folder ("There's no node_modules in acme-web…").
+    public var hint: String?
+    /// The command that fixes it (`npm install`), and the folder it runs in.
+    public var fix: String?
+    public var fixIn: String?
+    /// While status is "waiting": the fix running before it starts.
+    public var fixing: String?
 
     public init(id: String, project: String, type: String, status: String, port: Int?, realPort: Int?, listening: [Int],
                 pid: Int32?, memoryMB: Double?, cpuPercent: Double?, processes: Int?, startedAt: Date?, lastLogAt: Date?,
                 exitCode: Int32?, url: String?, host: String? = nil, command: String, cwd: String, logFile: String, alert: String?, activePort: Int? = nil,
-                needs: [String]? = nil, waitingFor: [String]? = nil, connections: Int? = nil, clients: [String]? = nil, closesAt: Date? = nil) {
+                needs: [String]? = nil, waitingFor: [String]? = nil, connections: Int? = nil, clients: [String]? = nil, closesAt: Date? = nil,
+                hint: String? = nil, fix: String? = nil, fixIn: String? = nil, fixing: String? = nil) {
         self.id = id
         self.project = project
         self.type = type
@@ -76,6 +84,10 @@ public struct ServiceStatus: Codable, Sendable {
         self.connections = connections
         self.clients = clients
         self.closesAt = closesAt
+        self.hint = hint
+        self.fix = fix
+        self.fixIn = fixIn
+        self.fixing = fixing
     }
 
     public var isProxy: Bool { type == ServiceType.proxy.rawValue }

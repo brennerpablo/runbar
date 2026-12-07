@@ -11,6 +11,8 @@ enum FixAction: Equatable {
     case signIn
     /// Open what a running service needs, closed meanwhile.
     case openNeeds
+    /// Run what puts back what the crash says is missing (an install, a venv), then start.
+    case repair(Repair)
 }
 
 /// What the UI shows for a service, derived from its state.
@@ -99,9 +101,15 @@ extension AppModel {
         case .waiting:
             d.dot = .busy
             d.action = .stop
-            d.statusLabel = "Waiting"
             d.portLabel = port.map { ":\($0)" }
-            d.subtitle = "waiting for \(rt.waitingFor.joined(separator: ", "))…"
+            if let fix = rt.repairing {
+                d.statusLabel = fix.doing
+                d.subtitle = "\(fix.command) · starts when it's done"
+                d.busyText = fix.doing.lowercased() + "…"
+            } else {
+                d.statusLabel = "Waiting"
+                d.subtitle = "waiting for \(rt.waitingFor.joined(separator: ", "))…"
+            }
 
         case .starting:
             d.isAlive = true
@@ -241,13 +249,43 @@ extension AppModel {
             } else if proxy {
                 d.subtitle = closedProxySubtitle(rt)
             } else if let code = rt.lastExitCode, let exited = rt.exitedAt {
-                // A crash the user dismissed stays visible here, in grey, until the next start.
+                // A crash the user dismissed stays visible here, in grey, until the next start; its fix in the detail.
                 let ago = Format.ago(exited, now: now)
                 d.subtitle = code == 0 ? "exited \(ago) (code 0)" : "crashed \(ago) (exit code \(code))"
+                if code != 0, let diagnosis = rt.diagnosis {
+                    d.subtitle = "crashed \(ago) · \(diagnosis.reason)"
+                    d.info = diagnosis.text
+                    if let repair = diagnosis.fix {
+                        d.fix = .repair(repair)
+                        d.fixLabel = repair.label
+                    }
+                }
             } else {
                 d.subtitle = cfg.command(port: nil)
                 d.subtitleMono = true
             }
+
+        case .crashed where rt.diagnosis != nil:
+            // Read from its output: what's missing, and the command that puts it back.
+            let diagnosis = rt.diagnosis!
+            d.dot = .error
+            d.action = .retry
+            d.warn = true
+            d.alert = true
+            d.statusLabel = "Crashed"
+            d.portLabel = port.map { ":\($0)" }
+            d.subtitle = "Crashed — \(diagnosis.reason)"
+            var text = diagnosis.text
+            if let repair = diagnosis.fix {
+                d.fix = .repair(repair)
+                d.fixLabel = repair.label
+            } else if let taken = diagnosis.port ?? (diagnosis.kind == .port ? port : nil), let owner = blocker(of: taken) {
+                text += " \(owner.label) holds it now."
+                d.fix = fix(for: owner)
+                d.fixLabel = "\(fixLead(owner)) and try again"
+            }
+            if rt.gaveUpRestarting { text += " Runbar restarted it 3 times in 2 minutes and stopped trying." }
+            d.banner = text
 
         case .crashed(let code):
             d.dot = .error

@@ -149,7 +149,7 @@ public enum BundledDocs {
         },
         "install": {
           "type": "string",
-          "description": "Command that reinstalls the service's dependencies (e.g. pnpm install). Runbar runs it in cwd after deleting node_modules or .venv from its Disk view. Without it, Runbar picks one from the lockfile: npm ci, pnpm install --frozen-lockfile, yarn install --frozen-lockfile, bun install, uv sync, or a new .venv from requirements.txt."
+          "description": "Command that reinstalls the service's dependencies (e.g. pnpm install). Runbar runs it in cwd after deleting node_modules or .venv from its Disk view, and to fix a crash for missing dependencies. Without it, Runbar picks one from the lockfile: npm ci, pnpm install --frozen-lockfile, yarn install --frozen-lockfile, bun install, uv sync, or a new .venv from requirements.txt."
         },
         "autoPort": {
           "type": "boolean",
@@ -255,7 +255,7 @@ Service:
 | `autostart` | `true`/`false`                              | start when Runbar opens |
 | `restart`   | `never` `on-crash`                          | restart automatically if it crashes (up to 3 times in 2 minutes) |
 | `stop`      | string                                      | extra command to stop it (e.g. `docker compose down`) |
-| `install`   | string                                      | command that reinstalls dependencies after Runbar deletes `node_modules` or `.venv` (default: picked from the lockfile) |
+| `install`   | string                                      | command that reinstalls dependencies after Runbar deletes `node_modules` or `.venv`, or when a crash says they're missing (default: picked from the lockfile) |
 | `autoPort`  | `true`/`false`                              | if the port is taken, start on the next free one (default: `settings.autoPort`; always off for proxies) |
 | `needs`     | list of ids                                 | services (usually proxies) opened before this one starts |
 | `idle`      | `5m` `15m` `1h` `never`                     | proxies only: close after this long with no connections (default `15m`) |
@@ -401,6 +401,7 @@ runbar status [--json]          status, real port, address, memory and CPU of ea
 runbar start <id> [--wait]      start a service (--wait waits for the port to open)
 runbar stop <id>                stop the service and its child processes
 runbar restart <id> [--wait]    restart
+runbar fix <id> [--wait]        after a crash, run what fixes it (npm install, a new .venv…), then start
 runbar open <id> [--wait]       open a proxy (same as start)
 runbar close <id>               close a proxy (same as stop)
 runbar logs <id> [-n 100] [-f]  the service's output
@@ -409,5 +410,11 @@ runbar path                     the config folder
 ```
 
 Logs are in `~/Library/Logs/Runbar/<id>.log`.
+
+When a service crashes, `runbar status` says why (`node_modules is missing`,
+`.venv is missing`, `npm not found`…) and, when Runbar knows the fix, prints it
+as `fix: cd <folder> && <command>`. `--json` has the same in `hint`, `fix` and
+`fixIn`. `runbar fix <id> --wait` runs it in that folder, with the output in the
+service's log, and starts the service.
 """#
 }

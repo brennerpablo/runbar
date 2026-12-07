@@ -369,6 +369,9 @@ final class AppModel {
         case .openNeeds:
             _ = openNeeds(of: rt.config)
             return
+        case .repair(let fix):
+            rt.repair(fix)
+            return
         case .stopService(let blockerID):
             if let blocker = runtimes[blockerID] {
                 if blocker.isAlive { blocker.stop() } else { blocker.stopExternal() }
@@ -389,7 +392,7 @@ final class AppModel {
                 case .stopService(let b): blocked = self.runtimes[b]?.isRunningAnywhere == true
                 case .killProcess(let p), .turnOffLaunchd(_, let p): blocked = kill(p, 0) == 0
                 case .takeOverExternal: blocked = self.runtimes[target]?.external.map { kill($0.rootPID, 0) == 0 } ?? false
-                case .signIn, .openNeeds: blocked = false
+                case .signIn, .openNeeds, .repair: blocked = false
                 }
                 if !blocked { break }
             }
@@ -919,6 +922,11 @@ final class AppModel {
 
     func serviceCrashed(_ rt: ServiceRuntime) {
         guard config.settings.notifyOnCrash else { return }
+        if let diagnosis = rt.diagnosis {
+            let next = diagnosis.fix.map { "\($0.label) from Runbar" }
+            notify(title: "\(rt.id) crashed", body: [diagnosis.reason, next].compactMap { $0 }.joined(separator: " · "))
+            return
+        }
         let code = rt.lastExitCode.map { "exit code \($0)" } ?? "no exit code"
         notify(title: "\(rt.id) crashed", body: [code, rt.lastLine].compactMap { $0 }.joined(separator: " · "))
     }
@@ -970,6 +978,7 @@ final class AppModel {
             switch request.cmd {
             case "start":
                 if rt.isAlive { return ControlResponse(ok: true, message: "\(id) is already \(proxy ? "open" : "running")") }
+                if let fix = rt.repairing { return ControlResponse(ok: true, message: "\(id) starts when \(fix.command) is done") }
                 if rt.phase == .waiting { return ControlResponse(ok: true, message: "\(id) is waiting for \(rt.waitingFor.joined(separator: ", "))") }
                 rt.start()
                 if case .failed(let msg) = rt.phase { return ControlResponse(ok: false, error: msg) }
@@ -996,6 +1005,21 @@ final class AppModel {
                 rt.restart()
                 return ControlResponse(ok: true, message: "restarting \(id)")
             }
+        case "fix":
+            guard let id = request.id, let rt = runtimes[id] else {
+                return ControlResponse(ok: false, error: "no service \"\(request.id ?? "")\" in config.json")
+            }
+            if let fix = rt.repairing { return ControlResponse(ok: true, message: "already running \(fix.command); \(id) starts when it's done") }
+            if rt.isAlive { return ControlResponse(ok: false, error: "\(id) is running") }
+            guard let diagnosis = rt.diagnosis else {
+                return ControlResponse(ok: false, error: "nothing to fix: \(id) hasn't crashed since it last started, or its output says nothing Runbar knows how to fix")
+            }
+            guard let fix = diagnosis.fix else {
+                return ControlResponse(ok: false, error: "no fix to run: \(diagnosis.text)")
+            }
+            rt.repair(fix)
+            if case .failed(let message) = rt.phase { return ControlResponse(ok: false, error: message) }
+            return ControlResponse(ok: true, message: "running \(fix.command) in \(Paths.abbreviate(fix.cwd)), then starting \(id)")
         default:
             return ControlResponse(ok: false, error: "unknown command: \(request.cmd)")
         }
@@ -1027,10 +1051,12 @@ final class AppModel {
                 cwd: rt.config.cwd, logFile: rt.logURL.path, alert: d.alert ? d.subtitle : nil,
                 activePort: rt.activePort,
                 needs: rt.config.needs.isEmpty ? nil : rt.config.needs,
-                waitingFor: rt.phase == .waiting ? rt.waitingFor : nil,
+                waitingFor: rt.phase == .waiting && rt.repairing == nil ? rt.waitingFor : nil,
                 connections: proxy && rt.isRunningAnywhere ? rt.connectionCount : nil,
                 clients: proxy && rt.isRunningAnywhere ? rt.clients.map(\.name) : nil,
-                closesAt: rt.closesAt
+                closesAt: rt.closesAt,
+                hint: rt.diagnosis?.text, fix: rt.diagnosis?.fix?.command, fixIn: rt.diagnosis?.fix?.cwd,
+                fixing: rt.repairing?.command
             )
         }
     }
