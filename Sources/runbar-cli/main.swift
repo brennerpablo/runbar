@@ -16,6 +16,9 @@ usage:
   runbar open <id> [--wait]            open a proxy (same as start)
   runbar close <id>                    close a proxy (same as stop)
   runbar logs <id> [-n 100] [-f]       show the service's output (-f follows it)
+  runbar disk [section] [--steps] [--json]
+                                       what this Mac could clear: caches, VMs, models, agent worktrees,
+                                       leftovers… (reads only; --steps shows what clearing would run)
   runbar reload                        make the app reread config.json now
   runbar path                          show the config folder
 
@@ -251,6 +254,52 @@ case "reload":
     let response = request("reload")
     if let err = response.configError { fail("config.json has an error: \(err)") }
     print(response.message ?? "ok")
+
+case "disk":
+    let config = ConfigLoader.load().config
+    let shell = config?.settings.shell ?? "/bin/zsh"
+    let wanted = positional.first.map { name in
+        MacSection.allCases.filter { $0.rawValue.lowercased().hasPrefix(name.lowercased()) || $0.title.lowercased().hasPrefix(name.lowercased()) }
+    } ?? MacSection.allCases
+    if wanted.isEmpty { fail("no section called \(positional[0]); sections: \(MacSection.allCases.map(\.rawValue).joined(separator: ", "))") }
+    let context = MacScanContext(probe: ToolProbe.read(shell: shell), apps: InstalledApps.read(),
+                                 fullDiskAccess: DiskAccess.hasFullDiskAccess(), running: [], shell: shell,
+                                 repoHints: config?.projects.flatMap { DiskScanner.roots(of: $0) } ?? [])
+    struct Step: Encodable { var does: String; var password: Bool }
+    struct Entry: Encodable {
+        var id, section, after, name, detail: String
+        var bytes: UInt64
+        var picked: Bool
+        var steps: [Step]
+        var apps: [String]
+    }
+    var entries: [Entry] = []
+    for section in wanted {
+        let found = MacScanner.scan(section, context)
+        entries += found.map { f in
+            Entry(id: f.id, section: f.section.rawValue, after: f.after.rawValue, name: f.name, detail: f.detail, bytes: f.bytes,
+                  picked: f.picked, steps: f.steps.map { Step(does: $0.describe, password: $0.needsPassword) }, apps: f.apps.map(\.name))
+        }
+        if flags.contains("--json") { continue }
+        guard !found.isEmpty else { continue }
+        let total = found.reduce(UInt64(0)) { $0 + $1.bytes }
+        print("\(section.title) · \(Format.memory(total))")
+        for f in found {
+            let size = f.sizeKnown ? Format.memory(f.bytes) : "?"
+            let state = f.section == .worktrees ? (f.group ?? "").lowercased() : f.after.title.lowercased()
+            print("  \(pad(size, 9))\(f.picked ? "●" : "○") \(f.name) · \(state)")
+            print("             \(f.detail)")
+            if f.section == .worktrees {
+                if let warning = f.warning { print("             \(warning)") }
+                if let keeps = f.keeps { print("             keeps \(keeps)") }
+            }
+            if flags.contains("--steps") { for step in f.steps { print("             - \(step.describe)") } }
+        }
+        print()
+    }
+    if flags.contains("--json") { printJSON(entries) } else if !context.fullDiskAccess {
+        print("Without Full Disk Access the Trash, Photos and app containers are left out.")
+    }
 
 case "path":
     print(Paths.configDir.path)
