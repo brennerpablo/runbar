@@ -56,7 +56,8 @@ struct DiskPanel: View {
 
     private func filtered(_ projects: [ProjectDisk], _ q: String) -> [(ProjectDisk, [DiskItem])] {
         projects.compactMap { project in
-            guard project.total > 0 else { return nil }
+            // Under a megabyte reads as "0.0 MB": nothing worth a card.
+            guard project.total >= DiskText.worthShowing else { return nil }
             if q.isEmpty || project.name.lowercased().contains(q) { return (project, project.items) }
             let items = project.items.filter {
                 "\($0.name) \($0.folder) \($0.serviceID ?? "")".lowercased().contains(q)
@@ -96,23 +97,19 @@ private struct DiskSummary: View {
     var body: some View {
         let disk = DiskModel.shared
         let build = disk.bytes(.build)
-        let measured = disk.projects.filter { $0.total > 0 }.count
+        let measured = disk.projects.filter { $0.total >= DiskText.worthShowing }.count
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("\(Format.memory(disk.total)) in \(measured) \(measured == 1 ? "project" : "projects")")
                     .font(.system(size: 12.5, weight: .semibold))
                 Spacer(minLength: 4)
-                if let free = disk.freeBytes {
-                    Text("\(DiskText.roundedSize(free)) free on this Mac")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(disk.lowOnSpace ? Color.rbWarn : Color.rbText2)
-                }
             }
             StackedBar(parts: [build, disk.bytes(.dependencies), disk.bytes(.tools)], height: 8)
+            // Kinds with nothing in them stay out.
             VStack(spacing: 6) {
-                legend(.rbLiveFill, "Build output", ".next, .turbo · rebuilt on next start", build)
-                legend(.rbDepsBar, "Dependencies", "node_modules, .venv", disk.bytes(.dependencies))
-                legend(.rbToolsBar, "Tool caches", ".mypy_cache, .pytest_cache, .ruff_cache", disk.bytes(.tools))
+                if build >= DiskText.worthShowing { legend(.rbLiveFill, "Build output", ".next, .turbo · rebuilt on next start", build) }
+                if disk.bytes(.dependencies) >= DiskText.worthShowing { legend(.rbDepsBar, "Dependencies", "node_modules, .venv", disk.bytes(.dependencies)) }
+                if disk.bytes(.tools) >= DiskText.worthShowing { legend(.rbToolsBar, "Tool caches", ".mypy_cache, .pytest_cache, .ruff_cache", disk.bytes(.tools)) }
             }
             if build > 0 { buildAction(disk, build) }
         }
@@ -295,14 +292,20 @@ struct DiskItemRow: View {
                     Text(Format.memory(item.bytes))
                         .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                         .frame(width: 62, alignment: .trailing)
-                    Button {
-                        disk.confirming = disk.confirming == item.id ? nil : item.id
-                    } label: {
-                        Text(DiskText.actionLabel(action)).frame(minWidth: 54)
+                    if MacDiskModel.shared.contains(BasketItem.project(item).id) {
+                        BasketChip(added: true) {
+                            withAnimation(.snappy(duration: 0.15)) { MacDiskModel.shared.toggle(project: item) }
+                        }
+                    } else {
+                        Button {
+                            disk.confirming = disk.confirming == item.id ? nil : item.id
+                        } label: {
+                            Text(DiskText.actionLabel(action)).frame(minWidth: 54)
+                        }
+                        .rbButton(theme)
+                        .controlSize(.small)
+                        .accessibilityLabel("\(DiskText.actionLabel(action)) \(item.name) in \(DiskModel.place(of: item))")
                     }
-                    .rbButton(theme)
-                    .controlSize(.small)
-                    .accessibilityLabel("\(DiskText.actionLabel(action)) \(item.name) in \(DiskModel.place(of: item))")
                 }
                 .padding(.leading, Layout.rowInset)
                 .padding(.trailing, 9)
@@ -351,6 +354,20 @@ private struct DiskConfirm: View {
                 Button(DiskText.confirmLabel(item, action)) { disk.perform(action, on: item) }
                     .buttonStyle(RBButtonStyle(prominent: true, warn: action == .delete))
                 Button("Cancel") { disk.confirming = nil }.rbButton(theme)
+                Spacer(minLength: 0)
+                // Or later, with everything else: the basket deletes it and offers the install after.
+                Button {
+                    withAnimation(.snappy(duration: 0.15)) {
+                        MacDiskModel.shared.add(project: item)
+                        disk.confirming = nil
+                    }
+                } label: {
+                    Label("Add to basket", systemImage: "basket")
+                }
+                .buttonStyle(TextButtonStyle(accent: true, size: 12))
+                .help(item.category == .dependencies
+                      ? "Clear it later with the rest of the basket. It stays deleted until you reinstall it from the report."
+                      : "Clear it later with the rest of the basket")
             }
             .controlSize(.regular)
         }
@@ -708,6 +725,9 @@ enum DiskText {
     }
 
     /// "30 GB" from 10 GB up, where the decimal adds nothing at a glance.
+    /// Less than this shows as "0.0 MB", so it stays out of the lists.
+    static let worthShowing: UInt64 = 1_000_000
+
     static func roundedSize(_ bytes: UInt64) -> String {
         let gb = Double(bytes) / 1_073_741_824
         return gb >= 10 ? "\(Int(gb.rounded())) GB" : Format.memory(bytes)

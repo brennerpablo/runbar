@@ -29,7 +29,7 @@
   <tr>
     <td align="center" width="33%"><h3>One place</h3>Next.js apps, Python APIs and docker compose stacks from every project, started and watched from the menu bar</td>
     <td align="center" width="33%"><h3>Ports that explain themselves</h3>When a port is taken, Runbar says by whom and fixes it in one click</td>
-    <td align="center" width="33%"><h3>Disk back</h3>See what <code>node_modules</code>, <code>.next</code> and <code>.venv</code> take per project, and clear or reinstall them</td>
+    <td align="center" width="33%"><h3>Disk back</h3>See what <code>node_modules</code>, caches, VMs, AI models and removed apps take, and clear it all from one basket</td>
   </tr>
 </table>
 
@@ -39,10 +39,13 @@ a `runbar` command lets you, and your agent, start, stop and read logs from the 
 
 ## Features
 
+The panel has three tabs, each with the number that matters there: **Services** (how many run),
+**Worktrees** (leftovers agents left behind) and **Disk** (what can be cleared). ⌘1, ⌘2 and ⌘3 switch
+between them.
+
 **Services**
-- Start, stop and restart one service or a whole project, and **Stop all** in the header stops every running
-  service. Services run in a login shell, in their own process group, with their output in
-  `~/Library/Logs/Runbar`.
+- Start, stop and restart one service or a whole project, and **Stop all** in ⋯ stops every running service.
+  Services run in a login shell, in their own process group, with their output in `~/Library/Logs/Runbar`.
 - Live status, real port, memory and CPU (the process and its children), with 30 minutes of history.
 - The detail view has the PID, uptime, last log, command, folder (open it in Finder, VS Code, a terminal…)
   and the live output.
@@ -50,15 +53,18 @@ a `runbar` command lets you, and your agent, start, stop and read logs from the 
   when it opens. Optional restart on crash, health checks, and starting with Runbar (`autostart`).
 - Each service shows what it runs (Next.js, Node, Python, Postgres, Docker…), from its `type`, a proxy's
   database or the framework in `package.json`. Brand marks from [Simple Icons](https://simpleicons.org) (CC0).
-- Projects with something running come first (`settings.activeProjectsFirst`, on by default, also in ⋯).
-  The order is set when the panel opens, so nothing moves under the pointer.
+- Each project keeps its own card, with how many of its services run and one button for all of them.
+  **All** and **Running** filter the list; memory and CPU of everything running sit beside them.
+- Projects come in the order picked beside the filters (`settings.projectOrder`): **Running first** (the
+  default; set when the panel opens, so nothing moves under the pointer), **Name**, or **Custom**. Drag a
+  card by its grip, or use **Move up** and **Move down** on a right-click, and config.json takes that order.
 - Runbar looks through each project's folder for dev servers config.json doesn't run yet (a `dev` script in
   `package.json`, a FastAPI, Flask or Django app, a compose file) and lists them under **services found in
   your projects**, each with a command and a free port: **Add** writes it to config.json, × stops suggesting
   it. `runbar scan` lists the same from the Terminal.
 - Search stays out of the way until you press ⌘K, click the magnifier or just start typing a name or a port.
 - One button beside the filters closes every project card, or opens them all (**Collapse all**, **Expand
-  all**). The Disk tab has the same.
+  all**). The Disk tab has the same beside Projects and This Mac.
 - Runbar lives in the menu bar, and a right-click on its icon opens the ⋯ menu. **Show in Dock** (in ⋯) puts
   it in the Dock and the app switcher too, and a click on the Dock icon opens the panel.
 
@@ -92,6 +98,8 @@ a `runbar` command lets you, and your agent, start, stop and read logs from the 
 - An expired `gcloud` sign-in shows as such, with a button that signs in again; the proxy reopens on its own.
 
 **Disk**
+- The tab opens on the disk itself: free space, what Runbar found that can go, everything else, and when it
+  was measured, with **Add all that rebuilds itself** for the caches that come back on their own.
 - What each project folder holds in build output (`.next`, `.turbo`, Rust and Maven `target`…),
   dependencies (`node_modules`, `.venv`) and tool caches (`.mypy_cache`…), git worktrees included.
 - **Clear**, **Reinstall** or **Delete** per folder. Reinstall runs the command picked from the lockfile
@@ -99,6 +107,43 @@ a `runbar` command lets you, and your agent, start, stop and read logs from the 
 - Running services that use the folder are stopped first and started again when it's done.
 - Only known folder names, never a symlink, never outside the project. Generic names like `build`, `dist`
   or `.cache` are never touched.
+
+**Disk › This Mac**
+- The whole Mac, sorted by what happens after you clear it: **Rebuilds itself** (dev tool and app caches,
+  old logs), **Comes back** (project folders, Docker and VMs, Xcode runtimes, AI models), **Your call** (large
+  files, leftovers of removed apps, the Trash) and **Needs your password** (an old macOS installer, local
+  snapshots, system caches).
+- Dev tools: npm, pnpm, Yarn, Bun, Homebrew, uv, pip, Poetry, CocoaPods, Playwright, Go, Cargo, SwiftPM,
+  DerivedData and more, found where your login shell says they are (`$UV_CACHE_DIR`, `pnpm store path`,
+  `$HF_HOME`). A tool's own command clears it when it has one (`brew cleanup`, `pnpm store prune`,
+  `uv cache clean`, `xcrun simctl runtime delete`, `colima delete`).
+- Apps: their caches, Chromium and Electron caches in Application Support, VS Code's without its
+  WebStorage. An open app is asked to quit when the basket is cleared, and opens again after.
+- AI models from Ollama, LM Studio and Hugging Face, with when each was last read; layers and files another
+  model shares stay. Leftovers: folders and background updaters of apps that are gone, matched by bundle ID.
+- **Nothing is deleted on the spot.** Every list, and the Projects view, adds to a **basket**: one review
+  that says which apps quit, which services stop, that the password is asked once, what goes to the Trash
+  and what needs an install after, with a dry run of every command. Your files are never picked for you and
+  go to the Trash. Then a report: free space before and after, what comes back and when, and the installs
+  to run. Every step goes to `~/Library/Logs/Runbar/cleanup.log`.
+- With Full Disk Access, the Trash, Photos and app containers are measured too; without it, a line under the
+  list says what stays hidden.
+
+**Worktrees**
+- The git worktrees Claude Code, Codex, Cursor and Conductor leave behind, found in your projects' repositories,
+  the folders Claude Code, Codex and your editors worked in, `<repo>/.claude/worktrees`, `~/.codex/worktrees`,
+  `~/.cursor/worktrees` and `~/conductor/workspaces`. Each shows its agent, branch, whether its commits are in
+  `main`, when it was last used and what it takes.
+- Sorted by what still ties them to a session: **Leftovers** (checked for you), **Still in a session** (used in
+  the last 3 days, or a Codex chat not archived yet), **In use** (a Claude Code session, a terminal or a dev
+  server works in it, with the reason in the row) and **Has your work** (**Open** takes you to it).
+- One button removes what's checked and says how much it frees (**Remove 3 leftovers · 2.4 GB**).
+- Changes not committed, commits on no branch, a lock, a rebase or merge under way, or checked-out submodules
+  keep a worktree where it is. Everything is checked again right before it goes.
+- Removing one runs `git worktree remove`, so its branch stays. Ignored files Runbar doesn't know to rebuild
+  themselves (`.env`, `dist`, a local database) move to a recovery folder first, and back if git refuses;
+  `node_modules`, `.next`, `.venv` and the like go with it. The recovery folder is listed in the same tab.
+- Worktrees whose repository is gone go to the Trash. `runbar disk worktrees` lists the same from the Terminal.
 
 **Coffee mode**
 - The cup in the header keeps the Mac from sleeping while you're away and an agent is still working,
@@ -209,6 +254,7 @@ frodo-site              stopped         :4321   —         —
 |---|---|
 | `runbar validate [file] [--json]` | Checks config.json (line and column of each error) |
 | `runbar scan [--all] [--json]` | Dev servers in the projects' folders that config.json doesn't run, ready to paste (`--all` includes the ignored ones) |
+| `runbar disk [section] [--steps] [--json]` | What this Mac could clear, by section (caches, VMs, Xcode, models, leftovers…). Reads only; `--steps` shows what clearing would run |
 | `runbar status [--json]` | Status, real port, local address, memory and CPU of each service |
 | `runbar start <id> [--wait]` | Starts a service (`--wait` waits for the port to open) |
 | `runbar stop <id>` | Stops the service and its child processes |
@@ -257,6 +303,9 @@ flowchart LR
 | Starting a service: login shell, its own process group, output to the log file | `Sources/RunbarCore/Spawner.swift` |
 | Local addresses: the `*.localhost` proxy on port 80 and its pages | `Sources/RunbarCore/LocalHosts.swift` |
 | Disk: measuring, reinstall commands, guarded deletes | `Sources/RunbarCore/DiskScanner.swift`, `Sources/RunbarApp/DiskModel.swift` |
+| This Mac: what each place holds, the steps that clear it, and the checks before each delete | `Sources/RunbarCore/MacScanner.swift`, `MacDisk.swift`, `MacCleaner.swift` |
+| The basket: measuring in the background, clearing (apps, one password prompt, the Trash) and the report | `Sources/RunbarApp/MacDiskModel.swift`, `MacDiskView.swift` |
+| Agent worktrees: finding them, what keeps each one, removing with git and the recovery folder | `Sources/RunbarCore/Worktrees.swift`, `Sources/RunbarApp/WorktreesView.swift` |
 | Unix socket between the CLI and the app | `Sources/RunbarCore/Control.swift` |
 | Each service's state, re-adoption, automatic restart | `Sources/RunbarApp/ServiceRuntime.swift` |
 | App model, monitoring every 2 s, conflict detection | `Sources/RunbarApp/AppModel.swift`, `Display.swift` |
@@ -299,7 +348,8 @@ make install   # builds, installs to /Applications, puts `runbar` on your PATH a
 
 `.build/debug/RunbarApp --snapshot <folder> [service-id]` draws the panel (list, detail and disk, solid and
 glass, light and dark) and the agent window to PNGs with your real data, without opening the socket or
-touching any service.
+touching any service. `--snapshot-mac <folder>` measures this Mac and draws This Mac, each of its screens, the
+basket and a made-up report; nothing is cleared.
 
 To uninstall: quit Runbar, delete `Runbar.app` (in `/Applications` or `~/Applications`) and the `runbar` link (in `/opt/homebrew/bin`,
 `/usr/local/bin` or `~/.local/bin`), and `sudo rm /etc/sudoers.d/runbar` if coffee mode installed it. The

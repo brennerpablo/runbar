@@ -11,6 +11,7 @@ enum Snapshotter {
         let model = AppModel.shared
         model.prepareForSnapshot()
         DiskModel.shared.scanNow()
+        WorktreesModel.shared.scanNow()
         let detailID = detail ?? model.runtimes.values.first(where: \.isRunningAnywhere)?.id
         var written: [String] = []
         for look in [LookSetting.solid, .glass] {
@@ -19,6 +20,7 @@ enum Snapshotter {
                 let suffix = "\(look.rawValue)-\(dark ? "dark" : "light")"
                 let glass = look == .glass
                 written.append(render(backdrop(PopoverView().environment(model), glass: glass, dark: dark), name: "list-\(suffix)", dir: dir, dark: dark))
+                written.append(render(backdrop(PopoverView(initialTab: .worktrees).environment(model), glass: glass, dark: dark), name: "worktrees-\(suffix)", dir: dir, dark: dark))
                 written.append(render(backdrop(PopoverView(initialTab: .disk).environment(model), glass: glass, dark: dark), name: "disk-\(suffix)", dir: dir, dark: dark))
                 if !model.suggestions.isEmpty {
                     written.append(render(backdrop(PopoverView(initialShowFound: true).environment(model), glass: glass, dark: dark), name: "found-\(suffix)", dir: dir, dark: dark))
@@ -30,6 +32,46 @@ enum Snapshotter {
         }
         model.lookOverride = nil
         written.append(render(AgentView().environment(model).frame(width: 881), name: "agent-light", dir: dir, dark: false))
+        print(written.joined(separator: "\n"))
+        exit(0)
+    }
+
+    /// `Runbar --snapshot-mac <folder>`: measures this Mac for real (reads only) and draws This Mac, each
+    /// screen, the basket with its usual set and a report made up from it. Nothing is cleared.
+    static func runMac(into dir: URL) {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let model = AppModel.shared
+        model.prepareForSnapshot()
+        model.lookOverride = .solid
+        SnapshotFlags.unbounded = true
+        DiskModel.shared.scanNow()
+        let mac = MacDiskModel.shared
+        mac.scanNow()
+        mac.scope = .mac
+        var written: [String] = []
+        func shot(_ name: String, _ screen: MacScreen?) {
+            mac.screen = screen
+            written.append(render(PopoverView(initialTab: .disk).environment(model), name: name, dir: dir, dark: true))
+        }
+        shot("mac-overview", nil)
+        for (name, screen) in [("caches", MacScreen.caches), ("vms", .vms), ("xcode", .xcode), ("models", .models),
+                               ("large", .largeFiles), ("leftovers", .leftovers), ("system", .system)] {
+            shot("mac-\(name)", screen)
+        }
+        mac.add(mac.addable.filter(\.picked))
+        if let file = mac.items(.largeFiles).first { mac.add(file) }
+        if let item = DiskModel.shared.projects.flatMap(\.items).first(where: { $0.category == .dependencies && $0.install != nil }) {
+            mac.add(project: item)
+        }
+        shot("mac-overview-basket", nil)
+        shot("mac-basket", .basket)
+        mac.showSteps = true
+        shot("mac-basket-steps", .basket)
+        mac.showSteps = false
+        mac.loadSnapshotReport()
+        shot("mac-report", .report)
+        // The scope is remembered; the next run of the app shouldn't open on This Mac because of a snapshot.
+        mac.scope = .projects
         print(written.joined(separator: "\n"))
         exit(0)
     }

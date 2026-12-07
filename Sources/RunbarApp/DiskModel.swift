@@ -116,7 +116,7 @@ final class DiskModel {
         let order = config.projects.map(\.id)
         scanQueue.async {
             for project in targets {
-                let result = DiskScanner.scan(project: project)
+                let result = DiskScanner.scan(project: project, skipping: DiskScanner.nestedRoots(of: project, among: config.projects))
                 // Finish deletes that were cut short (Runbar quit in the middle).
                 for leftover in result.leftovers { try? DiskCleaner.remove(leftover, within: result.root) }
                 DispatchQueue.main.async { MainActor.assumeIsolated { self.store(result, order: order) } }
@@ -134,7 +134,9 @@ final class DiskModel {
     func scanNow() {
         let config = AppModel.shared.config
         let order = config.projects.map(\.id)
-        for project in config.projects { store(DiskScanner.scan(project: project), order: order) }
+        for project in config.projects {
+            store(DiskScanner.scan(project: project, skipping: DiskScanner.nestedRoots(of: project, among: config.projects)), order: order)
+        }
         scannedAt = Date()
         refreshFreeSpace()
     }
@@ -199,7 +201,22 @@ final class DiskModel {
         jobs[id]?.stepStartedAt = Date()
     }
 
-    private func run(item: DiskItem, action: DiskAction) async {
+    /// The basket's way in: clears a folder and waits for it. Dependencies deleted from the basket stay
+    /// deleted, and the services that use them stay stopped until they're installed again (the report offers it).
+    func runFromBasket(_ item: DiskItem) async -> DiskResult {
+        let action: DiskAction = item.category == .dependencies ? .delete : .clear
+        if jobs[item.id] == nil {
+            jobs[item.id] = DiskJob(item: item, action: action, services: [], step: .waiting, stepStartedAt: Date(), startedAt: Date())
+        }
+        basketRuns.insert(item.id)
+        defer { basketRuns.remove(item.id) }
+        return await run(item: item, action: action)
+    }
+
+    @ObservationIgnored private var basketRuns: Set<String> = []
+
+    @discardableResult
+    private func run(item: DiskItem, action: DiskAction) async -> DiskResult {
         let model = AppModel.shared
         let started = Date()
         let running = servicesUsing(item)
@@ -257,8 +274,9 @@ final class DiskModel {
             }
         }
 
-        // 4. Start what was running.
-        if !ids.isEmpty {
+        // 4. Start what was running, unless the basket took away what it needs to start.
+        let keepStopped = basketRuns.contains(item.id) && action == .delete && item.category == .dependencies
+        if !ids.isEmpty && !keepStopped {
             setStep(.starting, item.id)
             restart(ids)
         }
@@ -267,14 +285,15 @@ final class DiskModel {
         switch action {
         case .reinstall:
             let took = Self.seconds(Date().timeIntervalSince(started))
-            finish(item, action, ok: true, title: "Reinstalled \(item.name) in \(took)",
+            return finish(item, action, ok: true, title: "Reinstalled \(item.name) in \(took)",
                    detail: ids.isEmpty ? "in \(place)" : "\(Self.list(ids)) \(ids.count == 1 ? "is" : "are") starting again",
                    projectID: project?.id)
         case .clear:
             let rebuild = item.category == .build && !ids.isEmpty ? " · rebuilding on start" : ""
-            finish(item, action, ok: true, title: "Freed \(size)", detail: "Cleared \(item.name) in \(place)\(rebuild)", projectID: project?.id)
+            return finish(item, action, ok: true, title: "Freed \(size)", detail: "Cleared \(item.name) in \(place)\(rebuild)", projectID: project?.id)
         case .delete:
-            finish(item, action, ok: true, title: "Freed \(size)", detail: "Deleted \(item.name) in \(place)", projectID: project?.id)
+            let stays = keepStopped && !ids.isEmpty ? " · \(Self.list(ids)) \(ids.count == 1 ? "stays" : "stay") stopped until it's installed" : ""
+            return finish(item, action, ok: true, title: "Freed \(size)", detail: "Deleted \(item.name) in \(place)\(stays)", projectID: project?.id)
         }
     }
 
@@ -282,14 +301,18 @@ final class DiskModel {
         for id in ids { AppModel.shared.runtimes[id]?.start() }
     }
 
+    @discardableResult
     private func finish(_ item: DiskItem, _ action: DiskAction, ok: Bool, title: String, detail: String,
-                        lastLine: String? = nil, logURL: URL? = nil, projectID: String?) {
+                        lastLine: String? = nil, logURL: URL? = nil, projectID: String?) -> DiskResult {
         jobs[item.id] = nil
-        results.insert(DiskResult(ok: ok, title: title, detail: detail, lastLine: lastLine, logURL: logURL,
-                                  retry: ok ? nil : item, retryAction: ok ? nil : action, serviceID: item.serviceID), at: 0)
+        let result = DiskResult(ok: ok, title: title, detail: detail, lastLine: lastLine, logURL: logURL,
+                                retry: ok ? nil : item, retryAction: ok ? nil : action, serviceID: item.serviceID)
+        // The basket's report says what happened; the Projects view shows only its own.
+        if !basketRuns.contains(item.id) { results.insert(result, at: 0) }
         if results.count > 3 { results.removeLast(results.count - 3) }
         refreshFreeSpace()
         if let projectID { scan(only: [projectID]) }
+        return result
     }
 
     /// Runs the install in the item's folder, with its output appended to the service's log.

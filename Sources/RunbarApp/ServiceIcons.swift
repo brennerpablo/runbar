@@ -121,6 +121,8 @@ struct ServiceIcon: View {
     let config: ServiceConfig
     let dot: ServiceDisplay.Dot
     var size: CGFloat = Layout.icon
+    /// The state's dot on the tile's corner. Off where the row shows it on its own.
+    var showsDot = true
 
     var body: some View {
         let kind = ServiceKind.of(config)
@@ -144,15 +146,17 @@ struct ServiceIcon: View {
         .mask {
             Rectangle()
                 .overlay(alignment: .bottomTrailing) {
-                    Circle()
-                        .frame(width: dotSize + 4, height: dotSize + 4)
-                        .offset(x: 5, y: 5)
-                        .blendMode(.destinationOut)
+                    if showsDot {
+                        Circle()
+                            .frame(width: dotSize + 4, height: dotSize + 4)
+                            .offset(x: 5, y: 5)
+                            .blendMode(.destinationOut)
+                    }
                 }
                 .compositingGroup()
         }
         .overlay(alignment: .bottomTrailing) {
-            StatusDot(dot: dot, size: dotSize, halo: false).offset(x: 3, y: 3)
+            if showsDot { StatusDot(dot: dot, size: dotSize, halo: false).offset(x: 3, y: 3) }
         }
         .help(kind.label)
         .accessibilityHidden(true)

@@ -2,10 +2,29 @@ import AppKit
 import RunbarCore
 import SwiftUI
 
-enum StatusFilter: Hashable { case all, running, stopped }
+enum StatusFilter: Hashable { case all, running }
 
-/// What the panel lists below the tiles: services, or what projects take on disk.
-enum PanelTab: Hashable { case services, disk }
+/// What the panel lists below the tabs: services, the worktrees agents left, or what can go on disk.
+enum PanelTab: Hashable { case services, worktrees, disk }
+
+/// The project order's names, in the menus.
+enum ProjectOrderText {
+    static func title(_ order: ProjectOrder) -> String {
+        switch order {
+        case .running: return "Running first"
+        case .name: return "Name, A to Z"
+        case .custom: return "Custom (drag to reorder)"
+        }
+    }
+
+    static func short(_ order: ProjectOrder) -> String {
+        switch order {
+        case .running: return "Running"
+        case .name: return "A–Z"
+        case .custom: return "Custom"
+        }
+    }
+}
 
 struct PopoverView: View {
     @Environment(AppModel.self) private var model
@@ -36,6 +55,9 @@ struct PopoverView: View {
     @ViewState private var diskOpened = false
     /// Project order, set each time the panel opens: a project that starts or stops doesn't move under the pointer.
     @ViewState private var order: [String] = []
+    /// The project being dragged by its grip, and the card it's over.
+    @ViewState private var dragging: String?
+    @ViewState private var dropTarget: String?
     /// The port held outside Runbar being moved into it (its listener).
     @ViewState private var importing: Listener?
     @FocusState private var searchFocused: Bool
@@ -45,6 +67,8 @@ struct PopoverView: View {
         VStack(spacing: 0) {
             if let id = selected, let rt = model.runtimes[id] {
                 ServiceDetailView(runtime: rt, open: { selected = $0 }) { selected = nil }
+            } else if tab == .disk, let screen = MacDiskModel.shared.screen {
+                MacScreenView(screen: screen)
             } else if let listener = importing, let job = model.launchdJobs[listener.pid] {
                 LaunchdImportView(listener: listener, job: job) { opened in
                     importing = nil
@@ -75,7 +99,7 @@ struct PopoverView: View {
             }
             if let initialImport { importing = initialImport }
         }
-        .onChange(of: model.config.settings.activeProjectsFirst) { settleOrder() }
+        .onChange(of: model.config.settings.projectOrder) { settleOrder() }
     }
 
     // MARK: - List
@@ -92,7 +116,7 @@ struct PopoverView: View {
                     .padding(.horizontal, t.gutter)
                     .padding(.top, 10)
             }
-            tiles(t)
+            tabBar(t)
                 .padding(.horizontal, t.gutter)
                 .padding(.top, 10)
             // While searching, the matches matter more; the rows still show who has an alert.
@@ -125,24 +149,45 @@ struct PopoverView: View {
                     .padding(.top, 12)
                     .padding(.bottom, t.gutter)
             } else {
-                Group {
-                    if tab == .services { listHeader(t) } else { diskHeader(t) }
+                // Disk's volume card and scope switch scroll with its list.
+                if tab != .disk {
+                    Group {
+                        if tab == .services { listHeader(t) } else { WorktreesHeader() }
+                    }
+                    .padding(.horizontal, t.gutter)
+                    .padding(.top, 12)
+                    .padding(.bottom, 8)
                 }
-                .padding(.horizontal, t.gutter)
-                .padding(.top, 12)
-                .padding(.bottom, 8)
                 AdaptiveScroll(maxHeight: listMaxHeight(alerts: tab == .services && trimmedQuery.isEmpty ? alerts.count : 0), holdHeight: isFiltering) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if tab == .services {
+                    VStack(alignment: .leading, spacing: tab == .services ? 6 : 8) {
+                        switch tab {
+                        case .services:
                             groupsList(t)
                             if !isFiltering && !model.suggestions.isEmpty { foundSection(model.suggestions, t) }
                             if !model.otherListeners.isEmpty { othersSection(t) }
-                        } else {
-                            DiskPanel(query: query, expanded: $diskExpanded, opened: $diskOpened)
+                        case .worktrees:
+                            WorktreesList(query: query)
+                        case .disk:
+                            diskTop(t)
+                            if MacDiskModel.shared.scope == .mac {
+                                MacOverview(query: query)
+                            } else {
+                                DiskPanel(query: query, expanded: $diskExpanded, opened: $diskOpened)
+                            }
                         }
                     }
                     .padding(.horizontal, t.gutter)
-                    .padding(.bottom, t.gutter)
+                    .padding(.top, tab == .disk ? 10 : 0)
+                    .padding(.bottom, showsBasketBar || showsWorktreesBar ? 10 : t.gutter)
+                }
+                if showsBasketBar {
+                    BasketBar()
+                        .padding(.horizontal, t.gutter)
+                        .padding(.bottom, t.gutter)
+                } else if showsWorktreesBar {
+                    WorktreesBar()
+                        .padding(.horizontal, t.gutter)
+                        .padding(.bottom, t.gutter)
                 }
             }
         }
@@ -153,10 +198,21 @@ struct PopoverView: View {
         if let fixedHeight { return fixedHeight }
         var height: CGFloat = 500
         if KeepAwake.shared.isOn { height -= 42 }
+        if showsBasketBar { height -= 58 }
+        if showsWorktreesBar { height -= 76 }
         if alerts > 0 { height -= 40 + 51 * CGFloat(alerts) }
         if model.configError != nil { height -= 106 }
         if model.hostsProblem != nil { height -= 96 }
         return max(height, 160)
+    }
+
+    private var showsBasketBar: Bool {
+        let mac = MacDiskModel.shared
+        return tab == .disk && (!mac.basket.isEmpty || mac.run != nil)
+    }
+
+    private var showsWorktreesBar: Bool {
+        tab == .worktrees && WorktreesModel.shared.canRemoveAny && trimmedQuery.isEmpty
     }
 
     // MARK: - Header
@@ -173,6 +229,12 @@ struct PopoverView: View {
                     .keyboardShortcut("k", modifiers: .command)
                 Button("Refresh") { model.refresh() }
                     .keyboardShortcut("r", modifiers: .command)
+                Button("Services") { show(.services) }
+                    .keyboardShortcut("1", modifiers: .command)
+                Button("Worktrees") { show(.worktrees) }
+                    .keyboardShortcut("2", modifiers: .command)
+                Button("Disk") { show(.disk) }
+                    .keyboardShortcut("3", modifiers: .command)
             }
             .opacity(0)
             .accessibilityHidden(true)
@@ -252,7 +314,13 @@ struct PopoverView: View {
         .overlay(shape.strokeBorder(searchFocused ? Color.rbLiveFill.opacity(0.55) : Color.rbCardBorder, lineWidth: 1))
     }
 
-    private var searchPrompt: String { tab == .services ? "Search services, proxies or ports" : "Filter projects or folders" }
+    private var searchPrompt: String {
+        switch tab {
+        case .services: return "Search services, proxies or ports"
+        case .worktrees: return "Filter by repository, branch or agent"
+        case .disk: return MacDiskModel.shared.scope == .mac ? "Find caches, apps, models or files" : "Filter projects or folders"
+        }
+    }
 
     private func openSearch() {
         if !searching { searching = true }
@@ -290,7 +358,7 @@ struct PopoverView: View {
             return true
         }
         events.typed = { text in
-            guard selected == nil, importing == nil else { return false }
+            guard selected == nil, importing == nil, tab != .disk || MacDiskModel.shared.screen == nil else { return false }
             query += text
             openSearch()
             return true
@@ -298,7 +366,14 @@ struct PopoverView: View {
         events.opened = {
             if searching { closeSearch() }
             settleOrder()
+            dragging = nil
+            dropTarget = nil
             model.findServices(maxAge: 30)
+            WorktreesModel.shared.scanIfStale()
+            if tab == .disk {
+                MacDiskModel.shared.refreshSpace()
+                if MacDiskModel.shared.scope == .mac { MacDiskModel.shared.checkAccess() }
+            }
         }
         events.openAgent = { openAgentWindow() }
     }
@@ -407,6 +482,9 @@ struct PopoverView: View {
         Menu {
             Button("Refresh") { model.refresh() }
                 .keyboardShortcut("r", modifiers: .command)
+            if model.runningCount + model.openProxyCount > 0 {
+                Button(stopAllHelp(running: model.runningCount, proxies: model.openProxyCount)) { model.stopAllServices() }
+            }
             Divider()
             Button("Open config.json") { model.openConfigFile() }
             Button("Set up with an agent…") { openAgentWindow() }
@@ -419,11 +497,6 @@ struct PopoverView: View {
             .disabled(model.configError != nil)
             Toggle("Open at login", isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
             Toggle("Show in Dock", isOn: Binding(get: { model.showInDock }, set: { model.setShowInDock($0) }))
-            Toggle("Active projects first", isOn: Binding(
-                get: { model.config.settings.activeProjectsFirst },
-                set: { model.setActiveProjectsFirst($0) }
-            ))
-            .disabled(model.configError != nil)
             if model.ignoredSuggestionCount > 0 {
                 let n = model.ignoredSuggestionCount
                 Button(n == 1 ? "Suggest the ignored service again" : "Suggest the \(n) ignored services again") { model.unignoreFound() }
@@ -446,82 +519,120 @@ struct PopoverView: View {
         .accessibilityLabel("More options")
     }
 
-    // MARK: - Tiles
+    // MARK: - Tabs
 
-    /// Services and Disk are also the tabs: the raised one is the view below.
-    private func tiles(_ t: Theme) -> some View {
+    /// Services, Worktrees and Disk, each with the number that matters there.
+    private func tabBar(_ t: Theme) -> some View {
         let running = model.runningCount
         let proxies = model.openProxyCount
-        let live = running + proxies > 0
+        let wt = WorktreesModel.shared
+        let leftovers = wt.leftovers.count
         let disk = DiskModel.shared
-        let diskSize = Format.memory(disk.total).split(separator: " ").map(String.init)
-        return HStack(spacing: 8) {
-            Button { show(.services) } label: {
-                StatTile(label: "Services", value: "\(running)", unit: "of \(model.serviceCount)",
-                         accent: proxies > 0 ? "+\(proxies) \(proxies == 1 ? "proxy" : "proxies")" : nil,
-                         raised: tab == .services,
-                         note: live ? "\(Format.memory(model.totalMemory)) · \(Int(model.totalCPU.rounded()))% CPU" : nil) {
-                    MiniBars(values: Metrics.buckets(model.totalHistory(\.memHistory), count: 7).map(\.value), floorAtZero: false, height: 14)
-                }
-            }
-            .buttonStyle(.plain)
-            .help("Memory and CPU of everything running")
-            .accessibilityAddTraits(tab == .services ? .isSelected : [])
-            .accessibilityHint("Show services")
-            Button { show(.disk) } label: {
-                StatTile(label: "Disk", value: disk.hasMeasured ? (diskSize.first ?? "—") : "—", unit: disk.hasMeasured ? diskSize.dropFirst().first : nil,
-                         raised: tab == .disk, note: disk.freeBytes.map { "\(DiskText.roundedSize($0)) free" },
-                         noteColor: disk.lowOnSpace ? .rbWarn : .rbText3) {
-                    EmptyView()
-                }
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(tab == .disk ? .isSelected : [])
-            .accessibilityHint("Show what projects take on disk")
+        let mac = MacDiskModel.shared
+        let measured = disk.hasMeasured || mac.hasMeasured
+        let diskSize = Format.memory(disk.total + mac.total).split(separator: " ").map(String.init)
+        let shape = RoundedRectangle(cornerRadius: t.cardRadius, style: .continuous)
+        let worktreeNote: String? = !wt.hasScanned ? (wt.scanning ? "looking…" : nil)
+            : leftovers > 0 ? "\(leftovers) \(leftovers == 1 ? "leftover" : "leftovers")"
+            : wt.worktrees.isEmpty ? nil : "no leftovers"
+        return HStack(spacing: 3) {
+            tabButton(.services, label: "Services", value: "\(running)", unit: "of \(model.serviceCount) running",
+                      live: running > 0,
+                      help: running + proxies > 0
+                          ? "\(Format.memory(model.totalMemory)) · \(Int(model.totalCPU.rounded()))% CPU\(proxies > 0 ? " · \(proxies) \(proxies == 1 ? "proxy" : "proxies") open" : "")"
+                          : "Nothing running")
+            tabButton(.worktrees, label: "Worktrees", value: wt.hasScanned ? "\(wt.worktrees.count)" : "—", unit: worktreeNote,
+                      unitColor: leftovers > 0 ? .rbWarn : .rbText3,
+                      help: wt.hasScanned ? "Git worktrees from coding agents · \(Format.memory(wt.totalBytes))" : "Git worktrees from coding agents")
+            let little = disk.total + mac.total < DiskText.worthShowing
+            tabButton(.disk, label: "Disk", value: measured ? (little ? "0" : diskSize.first ?? "—") : "—",
+                      unit: measured ? (little ? "to clear" : diskSize.dropFirst().first.map { "\($0) to clear" }) : nil,
+                      unitColor: disk.lowOnSpace ? .rbWarn : .rbText3,
+                      help: disk.freeBytes.map { "\(DiskText.roundedSize($0)) free on this Mac" } ?? "What can be cleared on disk")
         }
+        .padding(3)
+        .background(Color.rbCardFill, in: shape)
+        .overlay(shape.strokeBorder(Color.rbCardBorder))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Views")
+    }
+
+    private func tabButton(_ which: PanelTab, label: String, value: String, unit: String?, unitColor: Color = .rbText3,
+                           live: Bool = false, help: String) -> some View {
+        let on = tab == which
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        return Button { show(which) } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(on ? Color.rbText2 : Color.rbText3)
+                    .lineLimit(1)
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    // Centered on the digits: half a cap height (15 pt) above the baseline.
+                    if live { StatusDot(dot: .running, size: 7, halo: false).alignmentGuide(.firstTextBaseline) { $0.height / 2 + 5.3 } }
+                    Text(value)
+                        .font(.system(size: 15, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(on ? Color.primary : Color.rbTextDim)
+                        .lineLimit(1)
+                        .fixedSize()
+                    if let unit {
+                        Text(unit)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(unitColor)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 7)
+            .padding(.bottom, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                if on { shape.fill(Color.rbSegmentOn).shadow(color: .black.opacity(0.12), radius: 0.5, y: 0.5) }
+            }
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(on ? [.isSelected, .isButton] : .isButton)
     }
 
     private func show(_ next: PanelTab) {
         guard tab != next else { return }
         closeSearch()
         tab = next
-        if next == .disk { DiskModel.shared.scanIfStale() }
+        switch next {
+        case .services: break
+        case .worktrees: WorktreesModel.shared.scanIfStale()
+        case .disk:
+            MacDiskModel.shared.refreshSpace()
+            DiskModel.shared.scanIfStale()
+            if MacDiskModel.shared.scope == .mac { MacDiskModel.shared.scanIfStale() }
+        }
     }
 
-    private func diskHeader(_ t: Theme) -> some View {
+    /// The disk's card, then Projects or This Mac (and, for projects, Collapse all).
+    private func diskTop(_ t: Theme) -> some View {
         let disk = DiskModel.shared
-        let current = disk.scanning.compactMap { id in model.config.projects.first { $0.id == id }?.name }.sorted().first
-        return HStack(alignment: .center, spacing: 6) {
-            Text("Disk")
-                .font(.system(size: 12.5, weight: .semibold))
-            Text(disk.isScanning ? "measuring\(current.map { " \($0)" } ?? "")…" : DiskText.scanned(disk.scannedAt))
-                .font(.system(size: 12))
-                .foregroundStyle(Color.rbText3)
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            // A search opens every match, so there's nothing to fold then.
-            let measured = disk.projects.filter { $0.total > 0 }.map(\.id)
-            let anyOpen = measured.contains { diskExpanded.contains($0) }
-            if disk.hasMeasured && trimmedQuery.isEmpty && measured.count > 1 {
-                FoldAllButton(anyOpen: anyOpen) {
-                    withAnimation(.snappy(duration: 0.2)) { diskExpanded = anyOpen ? [] : Set(measured) }
-                }
-            }
-            if disk.isScanning {
-                ProgressView().controlSize(.small).scaleEffect(0.7).frame(width: 26, height: 26)
-            } else {
-                Button { disk.scan() } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "arrow.clockwise").font(.system(size: 10.5, weight: .bold))
-                        Text("Measure again")
+        let onMac = MacDiskModel.shared.scope == .mac
+        // A search opens every match, so there's nothing to fold then.
+        let measured = disk.projects.filter { $0.total >= DiskText.worthShowing }.map(\.id)
+        let anyOpen = measured.contains { diskExpanded.contains($0) }
+        return VStack(spacing: 8) {
+            if trimmedQuery.isEmpty { DiskVolumeCard() }
+            HStack(spacing: 6) {
+                DiskScopePicker()
+                if !onMac && disk.hasMeasured && trimmedQuery.isEmpty && measured.count > 1 {
+                    FoldAllButton(anyOpen: anyOpen) {
+                        withAnimation(.snappy(duration: 0.2)) { diskExpanded = anyOpen ? [] : Set(measured) }
                     }
+                    .padding(.trailing, -6)
                 }
-                .buttonStyle(TextButtonStyle(accent: true, size: 11.5))
-                .padding(.trailing, -6)
             }
         }
-        .padding(.leading, 2)
-        .frame(height: 26)
     }
 
     // MARK: - Needs you
@@ -564,29 +675,53 @@ struct PopoverView: View {
     // MARK: - Filter and list
 
     private func listHeader(_ t: Theme) -> some View {
-        let running = model.runningCount
-        let proxies = model.openProxyCount
-        return HStack(alignment: .center, spacing: 6) {
+        let live = model.runningCount + model.openProxyCount > 0
+        return HStack(alignment: .center, spacing: 8) {
             SegmentedFilter(selection: $filter, counts: statusCounts()).fixedSize()
-            Spacer(minLength: 8)
-            // A search or filter opens every project with a match, so there's nothing to fold then.
-            if !isFiltering && foldableCount > 1 {
-                FoldAllButton(anyOpen: anyCardOpen, toggle: toggleAllCards)
+            if live {
+                Text("\(Format.memory(model.totalMemory)) · \(Int(model.totalCPU.rounded()))%")
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(Color.rbText3)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .help("Memory and CPU of everything running")
             }
-            if running + proxies > 0 {
-                Button { model.stopAllServices() } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 7.5, weight: .bold))
-                        Text("Stop all")
-                    }
+            Spacer(minLength: 4)
+            HStack(spacing: 0) {
+                orderMenu
+                // A search or filter opens every project with a match, so there's nothing to fold then.
+                if !isFiltering && foldableCount > 1 {
+                    FoldAllButton(anyOpen: anyCardOpen, toggle: toggleAllCards)
                 }
-                .buttonStyle(TextButtonStyle(size: 11.5))
-                .padding(.trailing, -6)
-                .help(stopAllHelp(running: running, proxies: proxies))
-                .accessibilityLabel("Stop all running services")
+            }
+            .padding(.trailing, -6)
+        }
+    }
+
+    /// Running first, by name, or custom: the order dragging a project sets.
+    private var orderMenu: some View {
+        let current = model.config.settings.projectOrder
+        return Menu {
+            Picker("Order projects", selection: Binding(get: { current }, set: { model.setProjectOrder($0) })) {
+                ForEach(ProjectOrder.allCases, id: \.self) { order in
+                    Text(ProjectOrderText.title(order)).tag(order)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.up.arrow.down").font(.system(size: 10, weight: .semibold))
+                Text(ProjectOrderText.short(current))
             }
         }
+        .menuStyle(.button)
+        .buttonStyle(TextButtonStyle(size: 11.5))
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(model.configError != nil)
+        .help("Order projects: \(ProjectOrderText.title(current).lowercased())")
+        .accessibilityLabel("Order projects")
+        .accessibilityValue(ProjectOrderText.title(current))
     }
 
     /// Cards the list opens and closes: the projects, services found in them and ports outside Runbar.
@@ -628,7 +763,6 @@ struct PopoverView: View {
         switch filter {
         case .all: return true
         case .running: return rt.isRunningAnywhere
-        case .stopped: return !rt.isRunningAnywhere
         }
     }
 
@@ -637,8 +771,10 @@ struct PopoverView: View {
     /// How many rows each filter would show, within the search.
     private func statusCounts() -> [StatusFilter: Int] {
         let rows = model.groups.flatMap(\.runtimes).filter(matchesQuery)
-        let running = rows.filter(\.isRunningAnywhere).count
-        return [.all: rows.count, .running: running, .stopped: rows.count - running]
+        // Services, as the tab and the project headers count them: an open proxy shows under Running
+        // without adding to it. All carries no number: the Services tab already says how many there are.
+        let running = rows.filter { !$0.config.isProxy && $0.isRunningAnywhere }.count
+        return [.running: running]
     }
 
     /// Services and ports outside Runbar that match the search.
@@ -648,18 +784,27 @@ struct PopoverView: View {
         return model.groups.flatMap(\.runtimes).filter(matchesQuery).count + others
     }
 
-    /// Projects with something running first (when the setting is on), in the order taken when the panel
-    /// opened. Projects added since then go after, in config.json's order.
+    /// Projects in the order picked: running first (as it was when the panel opened, so a project that starts
+    /// or stops doesn't move under the pointer), by name, or config.json's. Projects added since the panel
+    /// opened go after, in config.json's order; services no longer in it stay last.
     private func orderedGroups() -> [ServiceGroup] {
         let groups = model.groups
-        guard model.config.settings.activeProjectsFirst, !order.isEmpty else { return groups }
-        let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-        return groups.enumerated()
-            .sorted { a, b in
-                let ra = rank[a.element.id] ?? Int.max, rb = rank[b.element.id] ?? Int.max
-                return ra != rb ? ra < rb : a.offset < b.offset
-            }
-            .map(\.element)
+        switch model.config.settings.projectOrder {
+        case .custom:
+            return groups
+        case .name:
+            let named = groups.filter { !$0.isOrphanGroup }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            return named + groups.filter(\.isOrphanGroup)
+        case .running:
+            guard !order.isEmpty else { return groups }
+            let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+            return groups.enumerated()
+                .sorted { a, b in
+                    let ra = rank[a.element.id] ?? Int.max, rb = rank[b.element.id] ?? Int.max
+                    return ra != rb ? ra < rb : a.offset < b.offset
+                }
+                .map(\.element)
+        }
     }
 
     private func settleOrder() {
@@ -670,23 +815,54 @@ struct PopoverView: View {
         order = (active + rest).map(\.id) + [AppModel.orphanGroupID]
     }
 
+    /// Projects can be moved while the whole list shows and config.json can be written.
+    private var canReorder: Bool { !isFiltering && model.configError == nil }
+
+    /// Puts `id` where `target` is, as shown now, and keeps that order in config.json.
+    private func move(_ id: String, to target: String) {
+        var ids = orderedGroups().filter { !$0.isOrphanGroup }.map(\.id)
+        guard id != target, let from = ids.firstIndex(of: id), let to = ids.firstIndex(of: target) else { return }
+        ids.remove(at: from)
+        ids.insert(id, at: to)
+        withAnimation(.snappy(duration: 0.2)) { model.moveProjects(to: ids) }
+    }
+
+    /// One step up or down, from the card's menu or VoiceOver.
+    private func move(_ id: String, by step: Int) {
+        let ids = orderedGroups().filter { !$0.isOrphanGroup }.map(\.id)
+        guard let index = ids.firstIndex(of: id), ids.indices.contains(index + step) else { return }
+        move(id, to: ids[index + step])
+    }
+
     @ViewBuilder
     private func groupsList(_ t: Theme) -> some View {
         let groups = orderedGroups()
+        let movable = groups.filter { !$0.isOrphanGroup }.map(\.id)
         ForEach(groups) { group in
             let rows = group.runtimes.filter(visible)
             if !(isFiltering && rows.isEmpty) {
+                let index = movable.firstIndex(of: group.id)
+                let mark: DropMark? = dropTarget == group.id && dragging != nil && dragging != group.id
+                    ? ((movable.firstIndex(of: dragging!) ?? 0) < (index ?? 0) ? .below : .above) : nil
                 GroupSection(
                     group: group,
                     rows: rows,
                     isExpanded: isFiltering || expanded.contains(group.id),
+                    movable: canReorder && index != nil,
+                    canMoveUp: (index ?? 0) > 0,
+                    canMoveDown: index.map { $0 < movable.count - 1 } ?? false,
+                    drop: mark,
                     toggle: {
                         withAnimation(.snappy(duration: 0.2)) {
                             if expanded.contains(group.id) { expanded.remove(group.id) } else { expanded.insert(group.id) }
                         }
                     },
-                    open: { selected = $0 }
+                    open: { selected = $0 },
+                    startDrag: { dragging = group.id },
+                    moveBy: { move(group.id, by: $0) }
                 )
+                .onDrop(of: [.text], delegate: ProjectDrop(target: group.id, enabled: canReorder && index != nil,
+                                                           dragging: $dragging, over: $dropTarget) { move($0, to: group.id) })
             }
         }
         if isFiltering && !groups.contains(where: { $0.runtimes.contains(where: visible) }) {
@@ -958,37 +1134,81 @@ private struct NeedsYouRow: View {
 
 // MARK: - Project
 
-/// One card per project: a header with a dot per service and, when open, the rows.
+/// Where a dragged project would land: a line over or under the card it's on.
+enum DropMark { case above, below }
+
+/// Drops a project dragged by its grip on another one: it takes that one's place.
+private struct ProjectDrop: DropDelegate {
+    let target: String
+    let enabled: Bool
+    @Binding var dragging: String?
+    @Binding var over: String?
+    let move: (String) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool { enabled && dragging != nil }
+
+    func dropEntered(info: DropInfo) { over = target }
+
+    func dropExited(info: DropInfo) { if over == target { over = nil } }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+
+    /// Moves the project the payload names (a stale `dragging` from a cancelled drag can't move anything).
+    func performDrop(info: DropInfo) -> Bool {
+        dragging = nil
+        over = nil
+        guard let provider = info.itemProviders(for: [.text]).first else { return false }
+        let move = self.move
+        let target = self.target
+        _ = provider.loadObject(ofClass: NSString.self) { object, _ in
+            guard let id = object as? String, id != target else { return }
+            DispatchQueue.main.async { move(id) }
+        }
+        return true
+    }
+}
+
+/// One card per project: a grip to drag it, its name and state, the button for all of it, and, open, the rows.
 private struct GroupSection: View {
     @Environment(AppModel.self) private var model
     @Environment(\.theme) private var theme
     let group: ServiceGroup
     let rows: [ServiceRuntime]
     let isExpanded: Bool
+    let movable: Bool
+    let canMoveUp: Bool
+    let canMoveDown: Bool
+    let drop: DropMark?
     let toggle: () -> Void
     let open: (String) -> Void
+    let startDrag: () -> Void
+    let moveBy: (Int) -> Void
+    @ViewState private var hover = false
 
     var body: some View {
-        // Proxies open and close on their own: the header's dots, count and Start all are about services.
+        // Proxies open and close on their own: the header's count and Start all are about services.
         let counted = group.services.isEmpty ? group.runtimes : group.services
         let alive = counted.filter(\.isRunningAnywhere).count
-        let allOn = alive == counted.count && alive > 0
+        let trouble = counted.contains { [.warning, .error].contains(model.display($0).dot) }
         // Services first, then proxies; each proxy says so in its row.
         let ordered = rows.filter { !$0.config.isProxy } + rows.filter { $0.config.isProxy }
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 4) {
+                grip
                 Button(action: toggle) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 7) {
                         DisclosureChevron(open: isExpanded)
                         Text(group.name)
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                             .lineLimit(1)
-                        Pips(dots: counted.map { model.display($0).dot })
-                            .padding(.leading, 2)
+                        Text(status(alive: alive, total: counted.count))
+                            .font(.system(size: 11.5))
+                            .monospacedDigit()
+                            .foregroundStyle(trouble ? Color.rbWarn : (alive > 0 ? Color.rbLive : Color.rbText3))
+                            .lineLimit(1)
                         Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, 8)
-                    .frame(height: 28)
+                    .frame(height: 30)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -996,39 +1216,132 @@ private struct GroupSection: View {
                 .accessibilityHint(isExpanded ? "Collapse" : "Expand")
 
                 if !group.isOrphanGroup {
-                    Button(allOn ? "Stop all" : "Start all") {
-                        if allOn { model.stopAll(group) } else { model.startAll(group) }
+                    if alive > 0 {
+                        Button("Stop all") { model.stopAll(group) }
+                            .buttonStyle(RBButtonStyle())
+                            .controlSize(.mini)
+                            .help("Stop every service in \(group.name)")
+                    } else {
+                        Button { model.startAll(group) } label: { Image(systemName: "play.fill") }
+                            .buttonStyle(QuietIconStyle())
+                            .help("Start every service in \(group.name)")
+                            .accessibilityLabel("Start all in \(group.name)")
                     }
-                    .buttonStyle(TextButtonStyle(accent: !allOn, size: 11.5))
                 }
             }
-            .padding(.leading, 4)
-            .padding(.trailing, 5)
-            .frame(height: 34)
+            .padding(.leading, movable ? 2 : 10)
+            .padding(.trailing, 6)
+            .frame(height: 38)
+            .contextMenu { menu(alive: alive, total: counted.count) }
 
             if isExpanded && !ordered.isEmpty {
-                ForEach(Array(ordered.enumerated()), id: \.element.id) { index, rt in
-                    if index > 0 {
-                        Rectangle()
-                            .fill(Color.rbHairline)
-                            .frame(height: 1)
-                            .padding(.leading, ServiceRow.inset + Layout.icon + 10)
-                    }
+                ForEach(ordered) { rt in
+                    Hairline()
                     ServiceRow(runtime: rt) { open(rt.id) }
                 }
-                .padding(.bottom, 2)
             }
         }
         .rbCard(theme)
+        .overlay(alignment: drop == .below ? .bottom : .top) {
+            if drop != nil {
+                Capsule().fill(Color.rbLiveFill).frame(height: 2).offset(y: drop == .below ? 4 : -4).padding(.horizontal, 6)
+            }
+        }
+        .onHover { hover = $0 }
+        .accessibilityActions {
+            if movable && canMoveUp { Button("Move up") { moveBy(-1) } }
+            if movable && canMoveDown { Button("Move down") { moveBy(1) } }
+        }
+    }
+
+    /// Six dots to drag the card by. Dragging it sets a custom order.
+    @ViewBuilder
+    private var grip: some View {
+        if movable {
+            GripDots()
+                .fill(Color.rbText3.opacity(hover ? 1 : 0.6))
+                .frame(width: 6, height: 10)
+                .frame(width: 14, height: 24)
+                .contentShape(Rectangle())
+                .onDrag {
+                    startDrag()
+                    return NSItemProvider(object: group.id as NSString)
+                } preview: {
+                    Text(group.name)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .padding(.horizontal, 12)
+                        .frame(height: 30)
+                        .background(Color.rbPanelSolid, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.rbCardBorder))
+                }
+                .help("Drag to reorder")
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func status(alive: Int, total: Int) -> String {
+        if alive > 0 { return "\(alive) of \(total) running" }
+        return total == 1 ? "stopped" : "\(total) stopped"
+    }
+
+    @ViewBuilder
+    private func menu(alive: Int, total: Int) -> some View {
+        if !group.isOrphanGroup {
+            if alive < total { Button("Start all") { model.startAll(group) } }
+            if alive > 0 { Button("Stop all") { model.stopAll(group) } }
+        }
+        if movable {
+            Divider()
+            Button("Move up") { moveBy(-1) }.disabled(!canMoveUp)
+            Button("Move down") { moveBy(1) }.disabled(!canMoveDown)
+        }
+    }
+}
+
+/// Six dots in two columns: a handle to drag by.
+private struct GripDots: Shape {
+    func path(in rect: CGRect) -> Path {
+        let r = min(rect.width / 4, rect.height / 6) * 0.55 * 2
+        var path = Path()
+        for column in 0..<2 {
+            for row in 0..<3 {
+                let x = rect.minX + (column == 0 ? rect.width * 0.2 : rect.width * 0.8)
+                let y = rect.minY + rect.height * (0.1 + 0.4 * CGFloat(row))
+                path.addEllipse(in: CGRect(x: x - r / 2, y: y - r / 2, width: r, height: r))
+            }
+        }
+        return path
+    }
+}
+
+/// A small icon button that stays quiet until hovered (a project's Start all).
+private struct QuietIconStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        QuietIconBody(configuration: configuration)
+    }
+}
+
+private struct QuietIconBody: View {
+    let configuration: ButtonStyleConfiguration
+    @ViewState private var hover = false
+
+    var body: some View {
+        configuration.label
+            .font(.system(size: 9.5, weight: .bold))
+            .foregroundStyle(hover ? Color.primary : Color.rbText3)
+            .frame(width: 26, height: 26)
+            .background(configuration.isPressed ? Color.rbControlHover : (hover ? Color.rbControl : Color.clear),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())
+            .onHover { hover = $0 }
     }
 }
 
 // MARK: - Service row
 
-/// One line: what it runs, the name, memory (or connections), the port and the action. A second line only
-/// when there's something to say that "Needs you" doesn't (waiting, a port in use).
+/// One line: the state, what it runs, the name, memory (or connections), the port and the action. A second
+/// line only when there's something to say that "Needs you" doesn't (waiting, a port in use).
 private struct ServiceRow: View {
-    static let inset: CGFloat = 10
     @Environment(AppModel.self) private var model
     @Environment(\.theme) private var theme
     let runtime: ServiceRuntime
@@ -1041,8 +1354,9 @@ private struct ServiceRow: View {
         let note = secondLine(d)
         HStack(spacing: 8) {
             Button(action: open) {
-                HStack(alignment: .center, spacing: 10) {
-                    ServiceIcon(config: runtime.config, dot: d.dot)
+                HStack(alignment: .center, spacing: 9) {
+                    StatusDot(dot: d.dot)
+                    ServiceIcon(config: runtime.config, dot: d.dot, showsDot: false)
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 6) {
                             Text(runtime.id)
@@ -1073,20 +1387,8 @@ private struct ServiceRow: View {
             metric(d)
                 .frame(width: 54, alignment: .trailing)
 
-            if let label = d.portLabel {
-                if d.isProxy {
-                    Pill(text: label, tone: d.warn ? .warn : (runtime.isRunningAnywhere && runtime.phase != .stopping ? .live : .idle))
-                        .help(d.url.map { "\($0.absoluteString) · right-click to copy" } ?? "Local port")
-                } else if let url = d.url, runtime.phase == .running || d.isExternal {
-                    Button { NSWorkspace.shared.open(url) } label: { Pill(text: label, tone: d.warn ? .warn : .live) }
-                        .buttonStyle(.plain)
-                        .help("Open \(url.absoluteString)")
-                } else {
-                    Pill(text: label)
-                }
-            } else {
-                Color.clear.frame(width: Layout.pillWidth, height: 1)
-            }
+            port(d)
+                .frame(minWidth: 44, alignment: .trailing)
 
             Button { model.toggle(runtime.id) } label: {
                 if d.stopping {
@@ -1095,16 +1397,16 @@ private struct ServiceRow: View {
                     Image(systemName: d.actionSymbol)
                 }
             }
-            .buttonStyle(RowActionButtonStyle(tone: actionTone(d), size: Layout.rowAction))
+            .buttonStyle(RowActionButtonStyle(tone: d.action == .retry ? .warn : .neutral, size: Layout.rowAction))
             .disabled(d.stopping)
             .help(actionHelp(d))
             .accessibilityLabel(actionHelp(d))
         }
         .animation(.easeOut(duration: 0.18), value: d.dot)
         .animation(.easeOut(duration: 0.18), value: d.stopping)
-        .padding(.leading, Self.inset)
+        .padding(.leading, Layout.rowInset)
         .padding(.trailing, 7)
-        .frame(height: note == nil ? Layout.compactRow : Layout.rowHeight)
+        .frame(height: note == nil ? 40 : Layout.rowHeight)
         .background(hover ? Color.rbControl.opacity(0.6) : Color.clear)
         .onHover { hover = $0 }
         .contextMenu {
@@ -1120,6 +1422,26 @@ private struct ServiceRow: View {
                 Button("Copy \(runtime.config.host ?? "address")") { Pasteboard.copy(address) }
             }
             Button("Open full log") { NSWorkspace.shared.open(runtime.logURL) }
+        }
+    }
+
+    /// The port as text: green while something answers on it (a click opens it), amber where it isn't
+    /// the one expected, grey when nothing listens.
+    @ViewBuilder
+    private func port(_ d: ServiceDisplay) -> some View {
+        if let label = d.portLabel {
+            let open = runtime.isRunningAnywhere && runtime.phase != .stopping
+            let color: Color = d.warn ? .rbWarn : (open ? .rbLive : .rbText3)
+            if !d.isProxy, let url = d.url, runtime.phase == .running || d.isExternal {
+                Button { NSWorkspace.shared.open(url) } label: { PortText(text: label, color: color, link: true) }
+                    .buttonStyle(.plain)
+                    .help("Open \(url.absoluteString)")
+            } else {
+                PortText(text: label, color: color, link: false)
+                    .help(d.isProxy ? (d.url.map { "\($0.absoluteString) · right-click to copy" } ?? "Local port") : "Local port")
+            }
+        } else {
+            Color.clear.frame(width: 1, height: 1)
         }
     }
 
@@ -1153,14 +1475,6 @@ private struct ServiceRow: View {
                 .help("\(Format.memory(memory)) · \(Format.cpu(d.cpu ?? 0)) CPU, the process and its children")
         } else {
             Color.clear.frame(height: 1)
-        }
-    }
-
-    private func actionTone(_ d: ServiceDisplay) -> RowActionButtonStyle.Tone {
-        switch d.action {
-        case .start: return .live
-        case .stop: return .neutral
-        case .retry: return .warn
         }
     }
 
@@ -1248,6 +1562,26 @@ private struct FoundRow: View {
 
     private var help: String {
         [item.command, "in \(Paths.abbreviate(item.cwd))", "Found from \(item.source), in \(item.projectName)"].joined(separator: "\n")
+    }
+}
+
+/// A port in a row: plain text, underlined on hover when a click opens it.
+private struct PortText: View {
+    let text: String
+    let color: Color
+    let link: Bool
+    @ViewState private var hover = false
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 12, weight: .medium, design: .monospaced))
+            .foregroundStyle(color)
+            .underline(link && hover)
+            .lineLimit(1)
+            .fixedSize()
+            .frame(height: 24)
+            .contentShape(Rectangle())
+            .onHover { hover = $0 }
     }
 }
 

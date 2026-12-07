@@ -263,8 +263,20 @@ final class AppModel {
         reloadConfig(force: true)
     }
 
-    func setActiveProjectsFirst(_ on: Bool) {
-        try? ConfigEditor.set(.bool(on), at: ["settings", "activeProjectsFirst"])
+    /// Writes `projectOrder`, and drops the older `activeProjectsFirst` it replaces.
+    func setProjectOrder(_ order: ProjectOrder) {
+        try? ConfigEditor.set(.string(order.rawValue), at: ["settings", "projectOrder"])
+        try? ConfigEditor.remove(at: ["settings", "activeProjectsFirst"])
+        reloadConfig(force: true)
+    }
+
+    /// A project dragged in the panel: the file takes the new order, and the panel keeps it from now on.
+    func moveProjects(to ids: [String]) {
+        try? ConfigEditor.orderProjects(ids)
+        if config.settings.projectOrder != .custom {
+            try? ConfigEditor.set(.string(ProjectOrder.custom.rawValue), at: ["settings", "projectOrder"])
+            try? ConfigEditor.remove(at: ["settings", "activeProjectsFirst"])
+        }
         reloadConfig(force: true)
     }
 

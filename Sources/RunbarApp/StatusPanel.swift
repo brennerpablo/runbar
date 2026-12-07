@@ -81,7 +81,18 @@ final class StatusBarController: NSObject {
         menu.addItem(look)
         add("Open at login", #selector(toggleOpenAtLogin), on: model.launchAtLogin)
         add("Show in Dock", #selector(toggleShowInDock), on: model.showInDock)
-        add("Active projects first", #selector(toggleActiveFirst), on: model.config.settings.activeProjectsFirst, enabled: configOK)
+        let order = NSMenuItem(title: "Order projects", action: nil, keyEquivalent: "")
+        let orders = NSMenu()
+        for value in ProjectOrder.allCases {
+            let entry = NSMenuItem(title: ProjectOrderText.title(value), action: #selector(setProjectOrder(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.representedObject = value.rawValue
+            entry.state = model.config.settings.projectOrder == value ? .on : .off
+            orders.addItem(entry)
+        }
+        order.submenu = orders
+        order.isEnabled = configOK
+        menu.addItem(order)
         menu.addItem(.separator())
         add("Install the runbar command", #selector(installCLI))
         add("Show config folder", #selector(showConfigFolder))
@@ -110,9 +121,9 @@ final class StatusBarController: NSObject {
         model.setShowInDock(!model.showInDock)
     }
 
-    @objc private func toggleActiveFirst() {
-        let model = AppModel.shared
-        model.setActiveProjectsFirst(!model.config.settings.activeProjectsFirst)
+    @objc private func setProjectOrder(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let order = ProjectOrder(rawValue: raw) else { return }
+        AppModel.shared.setProjectOrder(order)
     }
 
     @objc private func setLook(_ sender: NSMenuItem) {

@@ -38,10 +38,15 @@ public enum BundledDocs {
           "default": false,
           "description": "Default for every service: if the configured port is taken, start on the next free port. Each service can override it."
         },
+        "projectOrder": {
+          "enum": ["running", "name", "custom"],
+          "default": "running",
+          "description": "How the panel orders projects: running (those with something running first, the others in this file's order), name (A to Z) or custom (this file's order; dragging a project in the panel rewrites it)."
+        },
         "activeProjectsFirst": {
           "type": "boolean",
-          "default": true,
-          "description": "List projects with something running before the others in the panel. The others keep their order from this file."
+          "deprecated": true,
+          "description": "Older form of projectOrder: true is \"running\", false is \"custom\". projectOrder wins when both are set."
         },
         "hosts": {
           "type": "boolean",
@@ -327,12 +332,12 @@ port-forward`, `ssh -L`, `aws ssm start-session`. Declare it as a service with
 General settings (optional):
 
 ```json
-"settings": { "look": "auto", "shell": "/bin/zsh", "notifyOnCrash": true, "autoPort": false, "activeProjectsFirst": true, "hosts": true, "hostPort": 80 }
+"settings": { "look": "auto", "shell": "/bin/zsh", "notifyOnCrash": true, "autoPort": false, "projectOrder": "running", "hosts": true, "hostPort": 80 }
 ```
 
 `look`: `auto` (glass on macOS 26+), `solid` or `glass`.
 `autoPort`: default for every service; each service can override it.
-`activeProjectsFirst`: projects with something running come first in the panel (on by default).
+`projectOrder`: how the panel orders projects. `running` (default) puts those with something running first, `name` sorts A to Z, `custom` keeps the order of `projects` in this file; dragging a project in the panel rewrites it.
 `hosts`: each service's local address, `<id>.localhost` (on by default). `hostPort`: the port those addresses answer on (80).
 
 ## Rules
@@ -399,6 +404,7 @@ runbar restart <id> [--wait]    restart
 runbar open <id> [--wait]       open a proxy (same as start)
 runbar close <id>               close a proxy (same as stop)
 runbar logs <id> [-n 100] [-f]  the service's output
+runbar disk [section] [--json]  what this Mac could clear (caches, VMs, models, agent worktrees…); reads only
 runbar path                     the config folder
 ```
 

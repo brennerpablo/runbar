@@ -153,6 +153,11 @@ struct AppMark: View {
     }
 }
 
+/// Snapshots draw whole screens, without the panel's height limit.
+@MainActor enum SnapshotFlags {
+    static var unbounded = false
+}
+
 /// ScrollView that grows up to `maxHeight` and only scrolls beyond it (the panel follows the content).
 struct AdaptiveScroll<Content: View>: View {
     let maxHeight: CGFloat
@@ -170,7 +175,7 @@ struct AdaptiveScroll<Content: View>: View {
             )
         }
         .scrollIndicators(.automatic)
-        .frame(height: min(max(height, 40), maxHeight))
+        .frame(height: min(max(height, 40), SnapshotFlags.unbounded ? 10_000 : maxHeight))
         .onPreferenceChange(ContentHeightKey.self) { measured in
             height = holdHeight ? max(height, measured) : measured
         }
@@ -579,13 +584,13 @@ private struct TextButtonBody: View {
     }
 }
 
-/// All / Running / Stopped filter, with how many rows each one shows.
+/// All / Running filter, with how many rows each one shows.
 struct SegmentedFilter: View {
     @Binding var selection: StatusFilter
     var counts: [StatusFilter: Int] = [:]
     @Environment(\.theme) private var theme
 
-    private let options: [(StatusFilter, String)] = [(.all, "All"), (.running, "Running"), (.stopped, "Stopped")]
+    private let options: [(StatusFilter, String)] = [(.all, "All"), (.running, "Running")]
 
     var body: some View {
         let outer = RoundedRectangle(cornerRadius: theme.controlRadius, style: .continuous)

@@ -142,14 +142,24 @@ public struct ProjectConfig: Sendable, Equatable, Identifiable {
     public var services: [ServiceConfig]
 }
 
+/// How the panel orders projects.
+public enum ProjectOrder: String, Sendable, Equatable, CaseIterable {
+    /// Projects with something running first, the others in this file's order.
+    case running
+    /// By name, A to Z.
+    case name
+    /// This file's order, which dragging a project in the panel changes.
+    case custom
+}
+
 public struct SettingsConfig: Sendable, Equatable {
     public var look: LookSetting = .auto
     public var shell: String = "/bin/zsh"
     public var notifyOnCrash: Bool = true
     /// Default autoPort for services that don't set their own.
     public var autoPort: Bool = false
-    /// The panel lists projects with something running before the others.
-    public var activeProjectsFirst: Bool = true
+    /// How the panel orders projects.
+    public var projectOrder: ProjectOrder = .running
     /// Each service with a port gets a local name, `<id>.localhost`, that Runbar routes to it.
     public var hosts: Bool = true
     /// The port those names answer on. 80 keeps it out of the URL.
@@ -243,6 +253,45 @@ public enum ConfigEditor {
         try JSON.object(updated).prettyPrinted().write(to: url, atomically: true, encoding: .utf8)
     }
 
+    /// Takes a key out of the file, if it's there.
+    public static func remove(at path: [String], in url: URL = Paths.configFile) throws {
+        let data = try Data(contentsOf: url)
+        guard case .object(let root) = try JSONParser.parse(data) else { throw EditError.notAnObject }
+        guard let updated = removing(path[...], in: root) else { return }
+        try JSON.object(updated).prettyPrinted().write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// Puts the projects in this order. Ids not listed keep their place after the listed ones.
+    public static func orderProjects(_ ids: [String], in url: URL = Paths.configFile) throws {
+        let data = try Data(contentsOf: url)
+        guard case .object(var root) = try JSONParser.parse(data), var projects = root["projects"]?.objectValue else {
+            throw EditError.notAnObject
+        }
+        let rank = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        let before = projects.keys
+        projects.entries = projects.entries.enumerated()
+            .sorted { a, b in
+                let ra = rank[a.element.key] ?? Int.max, rb = rank[b.element.key] ?? Int.max
+                return ra != rb ? ra < rb : a.offset < b.offset
+            }
+            .map(\.element)
+        guard projects.keys != before else { return }
+        root["projects"] = .object(projects)
+        try JSON.object(root).prettyPrinted().write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    private static func removing(_ path: ArraySlice<String>, in obj: JSONObject) -> JSONObject? {
+        guard let key = path.first, obj[key] != nil else { return nil }
+        var obj = obj
+        if path.count == 1 {
+            obj[key] = nil
+        } else {
+            guard let child = obj[key]?.objectValue, let updated = removing(path.dropFirst(), in: child) else { return nil }
+            obj[key] = .object(updated)
+        }
+        return obj
+    }
+
     private static func setting(_ value: JSON, at path: ArraySlice<String>, in obj: JSONObject) -> JSONObject {
         var obj = obj
         guard let key = path.first else { return obj }
@@ -265,7 +314,8 @@ struct ConfigValidator {
     var hostPort = 80
 
     static let rootKeys = ["$schema", "version", "settings", "projects"]
-    static let settingsKeys = ["look", "shell", "notifyOnCrash", "autoPort", "activeProjectsFirst", "hosts", "hostPort"]
+    // activeProjectsFirst: the older form of projectOrder, still read.
+    static let settingsKeys = ["look", "shell", "notifyOnCrash", "autoPort", "projectOrder", "activeProjectsFirst", "hosts", "hostPort"]
     static let projectKeys = ["name", "root", "services"]
     static let serviceKeys = ["command", "cwd", "port", "type", "open", "env", "envFile", "health", "autostart", "restart", "stop", "autoPort", "install", "needs", "idle", "host"]
 
@@ -488,7 +538,15 @@ struct ConfigValidator {
         }
         if let n = bool(o, "notifyOnCrash", "settings") { s.notifyOnCrash = n }
         if let a = bool(o, "autoPort", "settings") { s.autoPort = a }
-        if let f = bool(o, "activeProjectsFirst", "settings") { s.activeProjectsFirst = f }
+        if let order = string(o, "projectOrder", "settings") {
+            if let value = ProjectOrder(rawValue: order) {
+                s.projectOrder = value
+            } else {
+                add(.error, "projectOrder must be \"running\", \"name\" or \"custom\"", "settings.projectOrder", o.position(of: "projectOrder"))
+            }
+        } else if let first = bool(o, "activeProjectsFirst", "settings") {
+            s.projectOrder = first ? .running : .custom
+        }
         if let h = bool(o, "hosts", "settings") { s.hosts = h }
         if let v = o["hostPort"], !v.isNull {
             if let n = v.numberValue, n.rounded() == n, n >= 1, n <= 65535 {

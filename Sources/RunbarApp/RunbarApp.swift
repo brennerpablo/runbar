@@ -27,6 +27,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         signal(SIGPIPE, SIG_IGN)
         NSApp.setActivationPolicy(.accessory)
         let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--snapshot-mac"), i + 1 < args.count {
+            Snapshotter.runMac(into: URL(fileURLWithPath: args[i + 1], isDirectory: true))
+            return
+        }
         if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
             Snapshotter.run(into: URL(fileURLWithPath: args[i + 1], isDirectory: true), detail: args.dropFirst(i + 2).first)
             return
