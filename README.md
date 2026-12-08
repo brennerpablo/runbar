@@ -20,7 +20,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.webp">
-  <img src="docs/assets/hero-light.webp" alt="Runbar's panel: services by project, a running service's detail, and what each project takes on disk">
+  <img src="docs/assets/hero-light.webp" alt="Runbar's panel: services by project with what needs you, a running service's detail, and the Disk tab">
 </picture>
 
 ## Why
@@ -28,8 +28,8 @@
 <table>
   <tr>
     <td align="center" width="33%"><h3>One place</h3>Next.js apps, Python APIs and docker compose stacks from every project, started and watched from the menu bar</td>
-    <td align="center" width="33%"><h3>Ports that explain themselves</h3>When a port is taken, Runbar says by whom and fixes it in one click</td>
-    <td align="center" width="33%"><h3>Disk back</h3>See what <code>node_modules</code>, caches, VMs, AI models and removed apps take, and clear it all from one basket</td>
+    <td align="center" width="33%"><h3>Errors that explain themselves</h3>A taken port says by whom, a crash says why, and the fix is one click away</td>
+    <td align="center" width="33%"><h3>Disk back</h3>See what <code>node_modules</code>, caches, VMs, AI models, removed apps and agents' old worktrees take, and clear it all from one basket</td>
   </tr>
 </table>
 
@@ -179,10 +179,10 @@ between them.
     </td>
     <td width="33%" valign="top">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/reinstall-dark.webp">
-        <img src="docs/assets/reinstall-light.webp" alt="Reinstalling node_modules: the confirmation with npm ci from package-lock.json">
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/crash-dark.webp">
+        <img src="docs/assets/crash-light.webp" alt="A Python API that crashed because httpx isn't installed in its .venv, with Install and start">
       </picture>
-      <b>Reinstall</b>: the exact command, before anything is deleted
+      <b>Crashes</b>: why it stopped, and the install that fixes it
     </td>
     <td width="33%" valign="top">
       <picture>
@@ -190,6 +190,29 @@ between them.
         <img src="docs/assets/outside-light.webp" alt="A database started in a terminal, recognized by its folder">
       </picture>
       <b>Started elsewhere</b>: port, memory and CPU of what you ran in a terminal
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/worktrees-dark.webp">
+        <img src="docs/assets/worktrees-light.webp" alt="The Worktrees tab: leftovers checked, worktrees still in a session, in use or with uncommitted work">
+      </picture>
+      <b>Worktrees</b>: what agents left behind, and what still has your work
+    </td>
+    <td width="33%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/mac-dark.webp">
+        <img src="docs/assets/mac-light.webp" alt="This Mac: dev tool and app caches, Docker, Xcode and AI models, sorted by what happens after clearing them">
+      </picture>
+      <b>This Mac</b>: caches, VMs and models, by what comes back
+    </td>
+    <td width="33%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/reinstall-dark.webp">
+        <img src="docs/assets/reinstall-light.webp" alt="Reinstalling node_modules: the confirmation with npm ci from package-lock.json">
+      </picture>
+      <b>Reinstall</b>: the exact command, before anything is deleted
     </td>
   </tr>
   <tr>
@@ -285,8 +308,8 @@ flowchart LR
 
   subgraph app["Runbar.app · menu bar"]
     direction TB
-    model["App model<br/>reads processes every 2 s"]
-    panel["Panel<br/>services · detail · disk"]
+    model["App model<br/>reads processes every 2 s<br/>6 s with the panel closed"]
+    panel["Panel<br/>services · worktrees · disk"]
     model --> panel
   end
 
@@ -316,7 +339,8 @@ flowchart LR
 | Agent worktrees: finding them, what keeps each one, removing with git and the recovery folder | `Sources/RunbarCore/Worktrees.swift`, `Sources/RunbarApp/WorktreesView.swift` |
 | Unix socket between the CLI and the app | `Sources/RunbarCore/Control.swift` |
 | Each service's state, re-adoption, automatic restart | `Sources/RunbarApp/ServiceRuntime.swift` |
-| App model, monitoring every 2 s, conflict detection | `Sources/RunbarApp/AppModel.swift`, `Display.swift` |
+| Crashes: why, from the output and the folder, and the command that fixes it | `Sources/RunbarCore/CrashDoctor.swift` |
+| App model, monitoring every 2 s (6 s with the panel closed and nothing starting or stopping), conflict detection | `Sources/RunbarApp/AppModel.swift`, `Display.swift` |
 | Menu bar icon and panel (drawn by the app, pinned under the icon) | `Sources/RunbarApp/StatusPanel.swift` |
 | Coffee mode: the assertion against idle sleep, the lid switch, and the battery and heat checks | `Sources/RunbarApp/KeepAwake.swift`, `LidSleep.swift` |
 | UI | `PopoverView.swift`, `ServiceDetailView.swift`, `DiskView.swift`, `AgentView.swift`, `Components.swift`, `Theme.swift` |

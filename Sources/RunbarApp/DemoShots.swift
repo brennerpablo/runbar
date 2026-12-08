@@ -12,17 +12,30 @@ enum DemoShots {
         let model = AppModel.shared
         load(model)
         var written: [String] = []
+        // The Disk tab opens on the scope last picked; the shots choose theirs, and put it back after.
+        let mac = MacDiskModel.shared
+        let scope = mac.scope
+        func shot<V: View>(_ view: V, _ name: String, dark: Bool) {
+            written.append(render(framed(view.environment(model), dark: dark), name: name, dir: dir, dark: dark))
+        }
         for dark in [false, true] {
             let suffix = dark ? "dark" : "light"
+            mac.scope = .projects
             DiskModel.shared.confirming = nil
             written.append(render(hero(model), name: "hero-\(suffix)", dir: dir, dark: dark))
-            written.append(render(framed(PopoverView(initialSelection: "elrond-app", fixedHeight: panelHeight).environment(model), dark: dark), name: "conflict-\(suffix)", dir: dir, dark: dark))
-            written.append(render(framed(PopoverView(initialSelection: "saruman-db", fixedHeight: panelHeight).environment(model), dark: dark), name: "outside-\(suffix)", dir: dir, dark: dark))
+            shot(PopoverView(initialSelection: "elrond-app", fixedHeight: panelHeight), "conflict-\(suffix)", dark: dark)
+            shot(PopoverView(initialSelection: "sauron-api", fixedHeight: panelHeight), "crash-\(suffix)", dark: dark)
+            shot(PopoverView(initialSelection: "saruman-db", fixedHeight: panelHeight), "outside-\(suffix)", dark: dark)
+            shot(PopoverView(initialTab: .worktrees, fixedHeight: panelHeight), "worktrees-\(suffix)", dark: dark)
             DiskModel.shared.confirming = Self.path("fellowship/gandalf-app/node_modules")
-            written.append(render(framed(PopoverView(initialTab: .disk, initialQuery: "node_modules", fixedHeight: panelHeight).environment(model), dark: dark), name: "reinstall-\(suffix)", dir: dir, dark: dark))
+            shot(PopoverView(initialTab: .disk, initialQuery: "node_modules", fixedHeight: panelHeight), "reinstall-\(suffix)", dark: dark)
             DiskModel.shared.confirming = nil
+            mac.scope = .mac
+            shot(PopoverView(initialTab: .disk, fixedHeight: panelHeight), "mac-\(suffix)", dark: dark)
+            mac.scope = .projects
             written.append(render(framed(agentWindow(model), dark: dark, radius: 12), name: "agent-\(suffix)", dir: dir, dark: dark))
         }
+        mac.scope = scope
         print(written.joined(separator: "\n"))
         exit(0)
     }
